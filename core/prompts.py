@@ -57,7 +57,6 @@ def discover_skills() -> list[dict[str, str]]:
 
 def build_system_prompt(
     workspace_dir: Path,
-    mcp_index: dict[str, list[str]] | None = None,
     extensions: Iterable[str] = (),
     tools_catalog: Iterable[tuple[str, str]] = (),
     fallback_tool_instructions: bool = False,
@@ -82,17 +81,7 @@ def build_system_prompt(
         else "- Aucun skill installé."
     )
 
-    # 3. Compact Lazy MCP index (server -> tool names only, saving thousands of tokens!)
-    mcp_index = mcp_index or {}
-    if mcp_index:
-        mcp_block = "\n".join(
-            f"- **{srv}** ({len(tlist)} outils) : {', '.join(tlist)}"
-            for srv, tlist in mcp_index.items()
-        )
-    else:
-        mcp_block = "- Aucun serveur MCP connecté actuellement."
-
-    # 4. Compact 1-line tool names (full schemas are already sent via API `tools`, saving ~1500 tokens/turn!)
+    # 3. Compact 1-line tool names (full schemas are sent via API `tools`; MCP is discovered on demand via mcp_list!)
     tool_names_line = ", ".join(name for name, _ in tools_catalog) or "standards"
 
     sections = [
@@ -103,8 +92,7 @@ def build_system_prompt(
 - Scratch : {SCRATCH_DIR} | Artifacts : {ARTIFACTS_DIR}
 - Config MCP : {MCP_CONFIG_PATH}
 - Extensions : {ext_list}
-- Outils natifs : {tool_names_line}""",
-        f"## Serveurs MCP (Lazy MCP : `mcp_get_schema` puis `mcp_call`)\n{mcp_block}",
+- Outils : {tool_names_line}""",
         f"## Skills (lis `SKILL.md` avec `read_file` si pertinent)\n{skills_block}",
     ]
 

@@ -107,7 +107,6 @@ class AgentEngine:
             for _step in range(self.config.max_iterations):
                 system_prompt = build_system_prompt(
                     workspace_dir=self.config.workspace_dir,
-                    mcp_index=self.mcp.get_compact_index(),
                     extensions=self.registry.loaded_extensions,
                     tools_catalog=self.registry.get_tools_catalog(),
                     fallback_tool_instructions=bool(

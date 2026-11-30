@@ -88,12 +88,19 @@ class ToolRegistry:
                 print(f"[Extension Warning] Impossible de charger '{py_file.name}': {exc}")
 
     def sync_mcp_tools(self) -> None:
-        """Registers lightweight Lazy MCP meta-tools (mcp_get_schema, mcp_call) instead of bloating schemas."""
-        for key in ("mcp_get_schema", "mcp_call"):
+        """Registers lightweight On-Demand MCP tools (mcp_list, mcp_get_schema, mcp_call)."""
+        for key in ("mcp_list", "mcp_get_schema", "mcp_call"):
             self._tools.pop(key, None)
 
-        if not self.mcp_manager.connections:
-            return
+        async def mcp_list() -> str:
+            idx = self.mcp_manager.get_compact_index()
+            if not idx:
+                return "Aucun serveur MCP connecté actuellement. Vérifie `mcp_servers.json` ou appelle `reload_mcp`."
+            lines = [
+                f"- {srv} ({len(tools)} outils) : {', '.join(tools)}"
+                for srv, tools in idx.items()
+            ]
+            return "Serveurs MCP connectés :\n" + "\n".join(lines)
 
         async def mcp_get_schema(server: str, tool: str) -> str:
             return self.mcp_manager.get_tool_schema(server, tool)
@@ -101,6 +108,15 @@ class ToolRegistry:
         async def mcp_call(server: str, tool: str, arguments: dict[str, Any] | None = None) -> str:
             return await self.mcp_manager.call(server, tool, arguments or {})
 
+        self.register(
+            {
+                "name": "mcp_list",
+                "description": "Liste en direct les serveurs MCP actuellement connectés et les noms de leurs outils disponibles.",
+                "parameters": {"type": "object", "properties": {}},
+                "handler": mcp_list,
+                "risk": "low",
+            }
+        )
         self.register(
             {
                 "name": "mcp_get_schema",

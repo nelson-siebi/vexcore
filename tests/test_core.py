@@ -65,11 +65,11 @@ async def run_tests() -> None:
     assert len(skills) >= 3, skills
     sys_prompt = build_system_prompt(
         workspace_dir=cfg.workspace_dir,
-        mcp_index=eng.mcp.get_compact_index(),
         extensions=eng.registry.loaded_extensions,
         tools_catalog=eng.registry.get_tools_catalog(),
     )
     assert "VexCore" in sys_prompt and "system-diagnostic" in sys_prompt
+    assert "mcp_list" in tools and "mcp_get_schema" in tools and "mcp_call" in tools
 
     # Verify fallback parser
     sample = (
