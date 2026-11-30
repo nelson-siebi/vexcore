@@ -1,0 +1,342 @@
+"""FastAPI + WebSocket backend for Aegis Agent Web UI."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import platform
+import string
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel
+
+from core.config import ConfigManager, MCP_CONFIG_PATH
+from core.engine import AgentEngine
+from core.sessions import SessionManager
+from core.versioning import VersionManager
+
+STATIC_HTML = Path(__file__).resolve().parent / "index.html"
+
+
+class ProfileUpdateRequest(BaseModel):
+    name: str
+    label: str | None = None
+    base_url: str
+    api_key: str
+    model: str
+    temperature: float = 0.2
+    supports_vision: bool = False
+    fallback_tool_parsing: bool = True
+    activate: bool = True
+
+
+class SettingsUpdateRequest(BaseModel):
+    active_profile: str | None = None
+    approval_mode: str | None = None
+    workspace_dir: str | None = None
+
+
+def create_app(config: ConfigManager) -> FastAPI:
+    app = FastAPI(title="VexCore Web UI")
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index() -> str:
+        return STATIC_HTML.read_text(encoding="utf-8")
+
+    @app.get("/api/config")
+    async def get_config() -> JSONResponse:
+        return JSONResponse(config.public_summary())
+
+    @app.post("/api/settings")
+    async def update_settings(req: SettingsUpdateRequest) -> JSONResponse:
+        if req.active_profile:
+            config.set_active_profile(req.active_profile)
+        if req.approval_mode:
+            config.approval_mode = req.approval_mode
+        if req.workspace_dir is not None:
+            try:
+                config.set_workspace_dir(req.workspace_dir)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse(config.public_summary())
+
+    @app.post("/api/profiles")
+    async def upsert_profile(req: ProfileUpdateRequest) -> JSONResponse:
+        config.upsert_profile(
+            req.name,
+            {
+                "label": req.label or req.name,
+                "base_url": req.base_url,
+                "api_key": req.api_key,
+                "model": req.model,
+                "temperature": req.temperature,
+                "supports_vision": req.supports_vision,
+                "fallback_tool_parsing": req.fallback_tool_parsing,
+            },
+        )
+        if req.activate:
+            config.set_active_profile(req.name)
+        return JSONResponse(config.public_summary())
+
+    @app.get("/api/mcp")
+    async def get_mcp() -> JSONResponse:
+        if MCP_CONFIG_PATH.exists():
+            data = json.loads(MCP_CONFIG_PATH.read_text(encoding="utf-8"))
+        else:
+            data = {"mcpServers": {}}
+        return JSONResponse(data)
+
+    @app.post("/api/mcp")
+    async def save_mcp(payload: dict[str, Any]) -> JSONResponse:
+        MCP_CONFIG_PATH.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        return JSONResponse({"ok": True})
+
+    @app.get("/api/file")
+    async def read_workspace_file(path: str) -> JSONResponse:
+        p = Path(path)
+        if not p.is_absolute():
+            p = (config.workspace_dir / p).resolve()
+        if not p.exists() or not p.is_file():
+            return JSONResponse({"error": f"Fichier introuvable : {path}"}, status_code=404)
+        content = p.read_text(encoding="utf-8", errors="replace")
+        return JSONResponse({"path": str(p), "name": p.name, "content": content[:50000]})
+
+    @app.get("/api/fs/list")
+    async def list_folders(path: str | None = None) -> JSONResponse:
+        target = Path(path) if path else config.workspace_dir
+        if not target.exists() or not target.is_dir():
+            target = config.workspace_dir
+        target = target.resolve()
+
+        drives: list[str] = []
+        if platform.system() == "Windows":
+            for letter in string.ascii_uppercase:
+                d = f"{letter}:\\"
+                if os.path.exists(d):
+                    drives.append(d)
+        else:
+            drives = ["/", str(Path.home())]
+
+        dirs: list[dict[str, str]] = []
+        try:
+            for item in sorted(target.iterdir(), key=lambda x: x.name.lower()):
+                if item.is_dir() and not item.name.startswith("."):
+                    dirs.append({"name": item.name, "path": str(item)})
+        except PermissionError:
+            pass
+
+        parent = str(target.parent) if target.parent != target else None
+        return JSONResponse(
+            {"current": str(target), "parent": parent, "drives": drives, "dirs": dirs}
+        )
+
+    @app.post("/api/fs/mkdir")
+    async def create_folder(payload: dict[str, Any]) -> JSONResponse:
+        parent = Path(str(payload.get("parent", config.workspace_dir)))
+        name = str(payload.get("name", "")).strip()
+        if not name or any(c in name for c in '<>:"/\\|?*'):
+            return JSONResponse({"error": "Nom de dossier invalide."}, status_code=400)
+        new_dir = (parent / name).resolve()
+        try:
+            new_dir.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse({"path": str(new_dir), "name": new_dir.name})
+
+    @app.get("/api/snapshots")
+    async def list_snapshots() -> JSONResponse:
+        vm = VersionManager()
+        return JSONResponse({"snapshots": vm.list_snapshots(limit=40)})
+
+    @app.post("/api/snapshots/{snap_id}/restore")
+    async def restore_snapshot(snap_id: str) -> JSONResponse:
+        vm = VersionManager()
+        msg = vm.restore(snap_id)
+        return JSONResponse({"message": msg, "snapshots": vm.list_snapshots(limit=40)})
+
+    @app.get("/api/sessions")
+    async def api_list_sessions() -> JSONResponse:
+        sm = SessionManager()
+        return JSONResponse({"sessions": sm.list_sessions()})
+
+    @app.post("/api/sessions/{session_id}/rename")
+    async def api_rename_session(session_id: str, payload: dict[str, Any]) -> JSONResponse:
+        sm = SessionManager()
+        updated = sm.rename(session_id, str(payload.get("title", "")))
+        if not updated:
+            return JSONResponse({"error": "Discussion introuvable."}, status_code=404)
+        return JSONResponse({"session": updated, "sessions": sm.list_sessions()})
+
+    @app.delete("/api/sessions/{session_id}")
+    async def api_delete_session(session_id: str) -> JSONResponse:
+        sm = SessionManager()
+        sm.delete(session_id)
+        return JSONResponse({"ok": True, "sessions": sm.list_sessions()})
+
+    @app.websocket("/ws")
+    async def websocket_endpoint(ws: WebSocket) -> None:
+        await ws.accept()
+        sm = SessionManager()
+        current_session: dict[str, Any] | None = None
+        pending_approval: asyncio.Future[bool] | None = None
+        pending_question: asyncio.Future[str] | None = None
+        pending_choices: asyncio.Future[str] | None = None
+        active_task: asyncio.Task[Any] | None = None
+
+        async def send_json(event_type: str, payload: dict[str, Any]) -> None:
+            await ws.send_text(
+                json.dumps({"type": event_type, "payload": payload}, ensure_ascii=False)
+            )
+
+        async def on_approval(
+            tool_name: str, arguments: dict[str, Any], risk: str
+        ) -> bool:
+            nonlocal pending_approval
+            pending_approval = asyncio.get_running_loop().create_future()
+            await send_json(
+                "approval_request",
+                {"name": tool_name, "arguments": arguments, "risk": risk},
+            )
+            return await pending_approval
+
+        async def on_question(question: str) -> str:
+            nonlocal pending_question
+            pending_question = asyncio.get_running_loop().create_future()
+            await send_json("user_question", {"question": question})
+            return await pending_question
+
+        async def on_choices(question: str, options: list[str]) -> str:
+            nonlocal pending_choices
+            pending_choices = asyncio.get_running_loop().create_future()
+            await send_json("choices_request", {"question": question, "options": options})
+            return await pending_choices
+
+        engine = AgentEngine(
+            config=config,
+            on_event=send_json,
+            on_approval=on_approval,
+            on_question=on_question,
+            on_choices=on_choices,
+        )
+        await engine.initialize()
+        await send_json(
+            "init",
+            {
+                "config": config.public_summary(),
+                "tools": engine.registry.list_tool_names(),
+                "extensions": engine.registry.loaded_extensions,
+                "mcp_servers": list(engine.mcp.connections.keys()),
+                "sessions": sm.list_sessions(),
+                "active_session_id": None,
+            },
+        )
+
+        async def _run_and_persist(text: str, images: list[str]) -> None:
+            nonlocal current_session
+            if current_session is None:
+                current_session = sm.create(
+                    title=sm.auto_title(text or "Image"),
+                    workspace_dir=str(config.workspace_dir),
+                )
+            elif current_session.get("title") == "Nouvelle discussion" and text:
+                current_session["title"] = sm.auto_title(text)
+
+            await engine.run_turn(text, images=images)
+            current_session["messages"] = engine.memory.messages
+            current_session["workspace_dir"] = str(config.workspace_dir)
+            sm.save(current_session)
+            await send_json(
+                "sessions_updated",
+                {
+                    "sessions": sm.list_sessions(),
+                    "active_session_id": current_session["id"],
+                },
+            )
+
+        try:
+            while True:
+                raw = await ws.receive_text()
+                msg = json.loads(raw)
+                mtype = msg.get("type")
+
+                if mtype == "chat":
+                    text = str(msg.get("text", "")).strip()
+                    images = msg.get("images") or []
+                    engine.refresh_llm()
+                    if active_task and not active_task.done():
+                        await send_json(
+                            "error", {"message": "Une tâche est déjà en cours."}
+                        )
+                    else:
+                        active_task = asyncio.create_task(
+                            _run_and_persist(text, images)
+                        )
+
+                elif mtype == "load_session":
+                    sid = str(msg.get("id", ""))
+                    loaded = sm.load(sid)
+                    if loaded:
+                        current_session = loaded
+                        engine.memory.messages = list(loaded.get("messages", []))
+                        await send_json(
+                            "session_loaded",
+                            {
+                                "session": {
+                                    "id": loaded["id"],
+                                    "title": loaded.get("title", "Discussion"),
+                                    "messages": loaded.get("messages", []),
+                                },
+                                "sessions": sm.list_sessions(),
+                            },
+                        )
+
+                elif mtype == "approval_response":
+                    if pending_approval and not pending_approval.done():
+                        pending_approval.set_result(bool(msg.get("approved", False)))
+
+                elif mtype == "question_response":
+                    if pending_question and not pending_question.done():
+                        pending_question.set_result(str(msg.get("answer", "")))
+
+                elif mtype == "choices_response":
+                    if pending_choices and not pending_choices.done():
+                        pending_choices.set_result(str(msg.get("choice", "")))
+
+                elif mtype == "reload_mcp":
+                    await engine.reload_mcp()
+                    await send_json(
+                        "tools_updated",
+                        {
+                            "tools": engine.registry.list_tool_names(),
+                            "mcp_servers": list(engine.mcp.connections.keys()),
+                        },
+                    )
+
+                elif mtype == "cancel":
+                    if active_task and not active_task.done():
+                        active_task.cancel()
+                        await send_json("assistant_text", {"text": "⏹ Tâche interrompue par l'utilisateur.", "is_final": True})
+                        await send_json("status", {"state": "idle"})
+
+                elif mtype == "clear":
+                    current_session = None
+                    engine.reset_session()
+                    await send_json(
+                        "cleared",
+                        {"sessions": sm.list_sessions(), "active_session_id": None},
+                    )
+
+        except WebSocketDisconnect:
+            pass
+        finally:
+            if active_task and not active_task.done():
+                active_task.cancel()
+            await engine.shutdown()
+
+    return app

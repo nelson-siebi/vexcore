@@ -1,0 +1,30 @@
+{
+  "active_profile": "colab",
+  "approval_mode": "smart",
+  "max_iterations": 25,
+  "workspace_dir": ".",
+  "web": {
+    "host": "127.0.0.1",
+    "port": 8000
+  },
+  "profiles": {
+    "colab": {
+      "label": "Google Colab (vLLM / Ollama)",
+      "base_url": "https://YOUR-NGROK-OR-CLOUDFLARE-TUNNEL/v1",
+      "api_key": "colab-token",
+      "model": "qwen2.5-coder:14b",
+      "temperature": 0.2,
+      "supports_vision": false,
+      "fallback_tool_parsing": true
+    },
+    "openrouter": {
+      "label": "OpenRouter",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key": "sk-or-v1-YOUR-KEY",
+      "model": "qwen/qwen-2.5-coder-32b-instruct",
+      "temperature": 0.2,
+      "supports_vision": true,
+      "fallback_tool_parsing": false
+    }
+  }
+}

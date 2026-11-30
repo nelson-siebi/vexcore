@@ -1,0 +1,204 @@
+"""Filesystem tools with automatic versioning & rollback support."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from core.versioning import VersionManager
+
+
+def _resolve(path_str: str, workspace_dir: Path) -> Path:
+    p = Path(path_str)
+    if not p.is_absolute():
+        p = (workspace_dir / p).resolve()
+    return p
+
+
+def get_filesystem_tool_specs(
+    workspace_dir: Path,
+    version_manager: VersionManager | None = None,
+) -> list[dict[str, Any]]:
+    vm = version_manager or VersionManager()
+
+    async def read_file(path: str, start_line: int = 1, end_line: int | None = None) -> str:
+        target = _resolve(path, workspace_dir)
+        if not target.exists():
+            return f"Erreur : le fichier '{target}' n'existe pas."
+        if target.is_dir():
+            return f"Erreur : '{target}' est un dossier. Utilise list_dir."
+        try:
+            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        except Exception as exc:
+            return f"Erreur de lecture : {exc}"
+        s = max(1, int(start_line))
+        e = min(len(lines), int(end_line)) if end_line else min(len(lines), s + 399)
+        chunk = [f"{i}: {lines[i - 1]}" for i in range(s, e + 1)]
+        header = f"Fichier: {target} (lignes {s}-{e} sur {len(lines)})"
+        return header + "\n" + "\n".join(chunk)
+
+    async def write_file(path: str, content: str) -> str:
+        target = _resolve(path, workspace_dir)
+        try:
+            old_content = target.read_text(encoding="utf-8", errors="replace") if target.exists() else None
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            snap = vm.record_change(target, "write_file", old_content, content)
+            return (
+                f"Fichier écrit : {target} (+{snap['added']}/-{snap['removed']} lignes, "
+                f"version: {snap['id']})."
+            )
+        except Exception as exc:
+            return f"Erreur d'écriture : {exc}"
+
+    async def edit_file(path: str, target: str, replacement: str) -> str:
+        file_path = _resolve(path, workspace_dir)
+        if not file_path.exists():
+            return f"Erreur : le fichier '{file_path}' n'existe pas."
+        old_text = file_path.read_text(encoding="utf-8", errors="replace")
+        if target not in old_text:
+            return "Erreur : le bloc cible exact n'a pas été trouvé dans le fichier."
+        count = old_text.count(target)
+        new_text = old_text.replace(target, replacement)
+        file_path.write_text(new_text, encoding="utf-8")
+        snap = vm.record_change(file_path, "edit_file", old_text, new_text)
+        return (
+            f"Fichier modifié : {file_path} ({count} remplacement(s), "
+            f"+{snap['added']}/-{snap['removed']} lignes, version: {snap['id']})."
+        )
+
+    async def list_dir(path: str = ".") -> str:
+        target = _resolve(path, workspace_dir)
+        if not target.exists():
+            return f"Erreur : le dossier '{target}' n'existe pas."
+        if not target.is_dir():
+            return f"Erreur : '{target}' n'est pas un dossier."
+        entries = sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+        lines = []
+        for item in entries[:200]:
+            if item.name == ".aegis_history":
+                continue
+            tag = "[DIR] " if item.is_dir() else "[FILE]"
+            lines.append(f"{tag} {item.name}")
+        return f"Contenu de {target} ({len(lines)} éléments) :\n" + "\n".join(lines)
+
+    async def delete_file(path: str) -> str:
+        target = _resolve(path, workspace_dir)
+        if not target.exists():
+            return f"Erreur : '{target}' n'existe pas."
+        if target.is_dir():
+            return "Erreur : delete_file ne supprime pas les dossiers."
+        old_text = target.read_text(encoding="utf-8", errors="replace")
+        target.unlink()
+        snap = vm.record_change(target, "delete_file", old_text, None)
+        return f"Fichier supprimé : {target} (sauvegardé sous version: {snap['id']})."
+
+    async def list_versions(limit: int = 10) -> str:
+        snaps = vm.list_snapshots(limit=int(limit))
+        if not snaps:
+            return "Aucune version enregistrée pour le moment."
+        lines = [
+            f"- {s['id']} | {s['timestamp']} | {s['action']} | {s['filename']} (+{s['added']}/-{s['removed']})"
+            for s in snaps
+        ]
+        return "Historique des versions :\n" + "\n".join(lines)
+
+    async def restore_version(version_id: str) -> str:
+        return vm.restore(version_id)
+
+    return [
+        {
+            "name": "read_file",
+            "description": "Lit le contenu d'un fichier texte avec numéros de lignes.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Chemin du fichier."},
+                    "start_line": {"type": "integer", "description": "Ligne de début (1 par défaut)."},
+                    "end_line": {"type": "integer", "description": "Ligne de fin optionnelle."},
+                },
+                "required": ["path"],
+            },
+            "handler": read_file,
+            "risk": "low",
+        },
+        {
+            "name": "write_file",
+            "description": "Crée ou remplace entièrement un fichier (sauvegarde automatique d'une version avant écriture).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Chemin du fichier."},
+                    "content": {"type": "string", "description": "Contenu complet du fichier."},
+                },
+                "required": ["path", "content"],
+            },
+            "handler": write_file,
+            "risk": "medium",
+        },
+        {
+            "name": "edit_file",
+            "description": "Remplace un bloc de texte exact dans un fichier existant (avec sauvegarde automatique de version).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Chemin du fichier."},
+                    "target": {"type": "string", "description": "Texte exact existant à remplacer."},
+                    "replacement": {"type": "string", "description": "Nouveau texte de remplacement."},
+                },
+                "required": ["path", "target", "replacement"],
+            },
+            "handler": edit_file,
+            "risk": "medium",
+        },
+        {
+            "name": "list_dir",
+            "description": "Liste les fichiers et sous-dossiers d'un répertoire.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Chemin du dossier ('.' par défaut)."},
+                },
+            },
+            "handler": list_dir,
+            "risk": "low",
+        },
+        {
+            "name": "delete_file",
+            "description": "Supprime un fichier spécifique (avec sauvegarde automatique permettant la restauration).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Chemin du fichier à supprimer."},
+                },
+                "required": ["path"],
+            },
+            "handler": delete_file,
+            "risk": "high",
+        },
+        {
+            "name": "list_versions",
+            "description": "Liste les dernières versions/snapshots automatiques des fichiers modifiés.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "description": "Nombre de versions à afficher (10 par défaut)."},
+                },
+            },
+            "handler": list_versions,
+            "risk": "low",
+        },
+        {
+            "name": "restore_version",
+            "description": "Restaure un fichier à l'état exact d'une version précédente par son version_id.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "version_id": {"type": "string", "description": "Identifiant de version (ex: v_1795999_ab12cd)."},
+                },
+                "required": ["version_id"],
+            },
+            "handler": restore_version,
+            "risk": "medium",
+        },
+    ]

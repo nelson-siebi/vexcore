@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets & local config
+config.json
+mcp_servers.json
+.env
+*.log
+.aegis_history/
+.vexcore/
+
+# OS
+.DS_Store
+Thumbs.db

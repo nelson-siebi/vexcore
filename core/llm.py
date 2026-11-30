@@ -1,0 +1,228 @@
+"""Universal OpenAI-compatible LLM client with real-time streaming, reasoning capture, and fallback tool parsing."""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable
+
+from openai import AsyncOpenAI
+
+DeltaCallback = Callable[[str], Awaitable[None]]
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+    def to_openai_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "arguments": json.dumps(self.arguments, ensure_ascii=False),
+            },
+        }
+
+
+@dataclass
+class LLMResponse:
+    content: str = ""
+    reasoning: str = ""
+    tool_calls: list[ToolCall] = field(default_factory=list)
+
+
+_TOOL_CALL_TAG_RE = re.compile(
+    r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL | re.IGNORECASE
+)
+_THINK_TAG_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
+
+
+class LLMClient:
+    """Connects to any OpenAI-compatible API (Groq, Colab/vLLM, OpenRouter, Ollama, DeepSeek)."""
+
+    def __init__(self, profile: dict[str, Any]) -> None:
+        self.profile = profile
+        self.client = AsyncOpenAI(
+            base_url=profile.get("base_url"),
+            api_key=profile.get("api_key") or "none",
+            timeout=120.0,
+        )
+
+    def update_profile(self, profile: dict[str, Any]) -> None:
+        self.profile = profile
+        self.client = AsyncOpenAI(
+            base_url=profile.get("base_url"),
+            api_key=profile.get("api_key") or "none",
+            timeout=120.0,
+        )
+
+    async def chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> LLMResponse:
+        """Non-streaming convenience wrapper."""
+        return await self.chat_stream(messages, tools=tools)
+
+    async def chat_stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        on_text_delta: DeltaCallback | None = None,
+        on_reasoning_delta: DeltaCallback | None = None,
+    ) -> LLMResponse:
+        kwargs: dict[str, Any] = {
+            "model": self.profile["model"],
+            "messages": messages,
+            "temperature": float(self.profile.get("temperature", 0.2)),
+            "stream": True,
+        }
+        if tools:
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = "auto"
+
+        try:
+            stream = await self.client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            err_low = str(exc).lower()
+            # Only strip `tools` if the endpoint genuinely does not support tool schemas
+            unsupported = any(
+                k in err_low
+                for k in ("does not support tools", "unrecognized", "unknown field", "not supported")
+            )
+            if tools and unsupported and self.profile.get("fallback_tool_parsing", True):
+                kwargs.pop("tools", None)
+                kwargs.pop("tool_choice", None)
+                stream = await self.client.chat.completions.create(**kwargs)
+            else:
+                raise exc
+
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        tc_acc: dict[int, dict[str, str]] = {}
+        in_think_tag = False
+
+        async for chunk in stream:
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+
+            # 1. Native reasoning tokens (Groq gpt-oss, Qwen3, DeepSeek-R1, OpenRouter)
+            reasoning_chunk = (
+                getattr(delta, "reasoning_content", None)
+                or getattr(delta, "reasoning", None)
+                or ""
+            )
+            if reasoning_chunk:
+                reasoning_parts.append(reasoning_chunk)
+                if on_reasoning_delta:
+                    await on_reasoning_delta(reasoning_chunk)
+
+            # 2. Text content tokens (also handles inline <think>...</think> tags)
+            text_chunk = getattr(delta, "content", None) or ""
+            if text_chunk:
+                content_parts.append(text_chunk)
+                if "<think>" in text_chunk:
+                    in_think_tag = True
+                    text_chunk = text_chunk.replace("<think>", "")
+                if "</think>" in text_chunk:
+                    before, after = text_chunk.split("</think>", 1)
+                    if before and on_reasoning_delta:
+                        await on_reasoning_delta(before)
+                    in_think_tag = False
+                    if after and on_text_delta:
+                        await on_text_delta(after)
+                elif in_think_tag:
+                    if on_reasoning_delta:
+                        await on_reasoning_delta(text_chunk)
+                else:
+                    if on_text_delta:
+                        await on_text_delta(text_chunk)
+
+            # 3. Streamed tool call fragments
+            delta_tcs = getattr(delta, "tool_calls", None)
+            if delta_tcs:
+                for dtc in delta_tcs:
+                    idx = dtc.index if dtc.index is not None else 0
+                    entry = tc_acc.setdefault(
+                        idx, {"id": "", "name": "", "arguments": ""}
+                    )
+                    if dtc.id:
+                        entry["id"] = dtc.id
+                    if dtc.function:
+                        if dtc.function.name:
+                            entry["name"] += dtc.function.name
+                        if dtc.function.arguments:
+                            entry["arguments"] += dtc.function.arguments
+
+        raw_content = "".join(content_parts)
+        raw_reasoning = "".join(reasoning_parts)
+
+        # Strip <think>...</think> from final content into reasoning if present
+        think_matches = _THINK_TAG_RE.findall(raw_content)
+        if think_matches:
+            raw_reasoning = (raw_reasoning + "\n" + "\n".join(think_matches)).strip()
+            raw_content = _THINK_TAG_RE.sub("", raw_content).strip()
+
+        parsed_calls: list[ToolCall] = []
+        for idx in sorted(tc_acc.keys()):
+            entry = tc_acc[idx]
+            if not entry["name"]:
+                continue
+            raw_args = entry["arguments"] or "{}"
+            try:
+                args = json.loads(raw_args)
+            except json.JSONDecodeError:
+                args = {"raw": raw_args}
+            parsed_calls.append(
+                ToolCall(
+                    id=entry["id"] or f"call_{uuid.uuid4().hex[:8]}",
+                    name=entry["name"],
+                    arguments=args if isinstance(args, dict) else {"value": args},
+                )
+            )
+
+        if not parsed_calls and self.profile.get("fallback_tool_parsing", True):
+            raw_content, parsed_calls = self._extract_fallback_tool_calls(raw_content)
+
+        return LLMResponse(
+            content=raw_content.strip(),
+            reasoning=raw_reasoning.strip(),
+            tool_calls=parsed_calls,
+        )
+
+    @staticmethod
+    def _extract_fallback_tool_calls(text: str) -> tuple[str, list[ToolCall]]:
+        calls: list[ToolCall] = []
+        matches = list(_TOOL_CALL_TAG_RE.finditer(text))
+        if not matches:
+            return text, calls
+
+        cleaned = text
+        for m in matches:
+            raw_json = m.group(1)
+            try:
+                data = json.loads(raw_json)
+                name = data.get("name")
+                args = data.get("arguments", {})
+                if isinstance(args, str):
+                    args = json.loads(args)
+                if name:
+                    calls.append(
+                        ToolCall(
+                            id=f"call_{uuid.uuid4().hex[:8]}",
+                            name=str(name),
+                            arguments=args if isinstance(args, dict) else {},
+                        )
+                    )
+                    cleaned = cleaned.replace(m.group(0), "")
+            except Exception:
+                continue
+
+        return cleaned.strip(), calls
