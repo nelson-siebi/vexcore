@@ -1488,7 +1488,7 @@
     </div>
   </main>
 
-  <button id="scrollBottomBtn" title="Revenir en bas" onclick="scrollBottom()">↓</button>
+  <button id="scrollBottomBtn" title="Revenir en bas" onclick="scrollBottom(true)">↓</button>
 
   <!-- History / Versioning Modal -->
   <div class="modal-backdrop" id="historyModal" onclick="if(event.target===this) closeHistory()">
@@ -1602,6 +1602,7 @@
     let isBusy = false;
     let isReady = false;
     let activeSessionId = null;
+    let autoFollowScroll = true;
 
     function updateSendButtonState() {
       const sendBtn = document.querySelector(".send-btn");
@@ -2068,7 +2069,8 @@
 
     scrollArea.addEventListener("scroll", () => {
       const dist = scrollArea.scrollHeight - scrollArea.scrollTop - scrollArea.clientHeight;
-      document.getElementById("scrollBottomBtn").classList.toggle("show", dist > 180);
+      autoFollowScroll = dist < 80;
+      document.getElementById("scrollBottomBtn").classList.toggle("show", dist > 140);
     });
 
     async function openHistory() {
@@ -2295,6 +2297,7 @@
       if (!isReady || isBusy) return;
       const text = promptInput.value.trim();
       if (!text && attachedImages.length === 0) return;
+      autoFollowScroll = true;
       showChatView();
       appendMsg("user", text || "[Image envoyée]", false);
       ws.send(JSON.stringify({ type: "chat", text, images: attachedImages }));
@@ -2508,7 +2511,14 @@
       return out.join("").replace(/@@CODEBLOCK_(\d+)@@/g, (_, idx) => codeBlocks[Number(idx)] || "");
     }
 
-    function scrollBottom() { scrollArea.scrollTop = scrollArea.scrollHeight; }
+    function scrollBottom(force = false) {
+      if (force) {
+        autoFollowScroll = true;
+        scrollArea.scrollTop = scrollArea.scrollHeight;
+      } else if (autoFollowScroll) {
+        scrollArea.scrollTop = scrollArea.scrollHeight;
+      }
+    }
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
     }
