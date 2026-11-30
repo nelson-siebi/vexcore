@@ -42,7 +42,7 @@ python main.py --web
 sudo apt update && sudo apt install -y curl && curl -fsSL https://raw.githubusercontent.com/nelson-siebi/vexcore/main/install.sh | bash
 ```
 Ensuite, lance simplement : `vexcore` (Web), `vexcore cli` (Terminal), `vexcore root` (Admin système) ou `vexcore update`.  
-Voir le manuel complet dans [`GUIDE_UBUNTU.md`](GUIDE_UBUNTU.md).
+📖 **Documentation complète (Windows, Ubuntu, Debian, Kali Linux, Colab, MCP, Skills) :** [`DOCUMENTATION.md`](DOCUMENTATION.md) | Guide rapide Linux : [`GUIDE_UBUNTU.md`](GUIDE_UBUNTU.md).
 
 ---
 
