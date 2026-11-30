@@ -196,6 +196,19 @@ class AgentEngine:
                     final_text = response.content
 
                 if not response.tool_calls:
+                    # Guard against reasoning models (like Qwen3) stopping silently with empty content + no tool call
+                    if not response.content.strip() and response.reasoning and _step < self.config.max_iterations - 1:
+                        self.memory.messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "Continue : tu viens de réfléchir sans appeler d'outil ni répondre. "
+                                    "Exécute immédiatement l'outil prévu ou donne ta réponse claire."
+                                ),
+                            }
+                        )
+                        await self.on_event("status", {"state": "connecting"})
+                        continue
                     self.memory.add_assistant_message(response.content)
                     return final_text
 

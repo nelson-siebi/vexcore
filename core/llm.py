@@ -164,11 +164,15 @@ class LLMClient:
         raw_content = "".join(content_parts)
         raw_reasoning = "".join(reasoning_parts)
 
-        # Strip <think>...</think> from final content into reasoning if present
+        # Strip <think>...</think> OR orphan leading "... </think>" from final content into reasoning
         think_matches = _THINK_TAG_RE.findall(raw_content)
         if think_matches:
             raw_reasoning = (raw_reasoning + "\n" + "\n".join(think_matches)).strip()
             raw_content = _THINK_TAG_RE.sub("", raw_content).strip()
+        elif "</think>" in raw_content:
+            before, after = raw_content.split("</think>", 1)
+            raw_reasoning = (raw_reasoning + "\n" + before.strip()).strip()
+            raw_content = after.strip()
 
         parsed_calls: list[ToolCall] = []
         for idx in sorted(tc_acc.keys()):
