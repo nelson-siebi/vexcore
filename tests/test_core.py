@@ -54,10 +54,11 @@ async def run_tests() -> None:
     # Verify Lazy MCP: if MCP connected, only mcp_get_schema & mcp_call are in schemas (not 26 raw mcp__ tools!)
     assert not any(t.startswith("mcp__") for t in tools), "Lazy MCP devrait remplacer les outils mcp__ directs"
 
-    # Verify search tools
-    found = await eng.registry.execute("find_files", {"pattern": "*.md"})
+    # Verify search tools against VexCore root directory (independent of user's active workspace)
+    root = str(Path(__file__).resolve().parent.parent)
+    found = await eng.registry.execute("find_files", {"pattern": "*.md", "path": root})
     assert "README.md" in found and "SKILL.md" in found, found
-    grepped = await eng.registry.execute("grep_search", {"query": "VexCore", "path": "prompts"})
+    grepped = await eng.registry.execute("grep_search", {"query": "VexCore", "path": f"{root}/prompts"})
     assert "01_identity.md" in grepped, grepped
 
     # Verify skills discovery & modular prompt assembly

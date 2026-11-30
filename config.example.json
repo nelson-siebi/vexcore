@@ -9,10 +9,28 @@
   },
   "profiles": {
     "colab": {
-      "label": "Google Colab (vLLM / Ollama)",
-      "base_url": "https://YOUR-NGROK-OR-CLOUDFLARE-TUNNEL/v1",
-      "api_key": "colab-token",
-      "model": "qwen2.5-coder:14b",
+      "label": "Colab T4 (Qwen3 14B Abliterated)",
+      "base_url": "https://VOTRE-TUNNEL.trycloudflare.com/v1",
+      "api_key": "ollama",
+      "model": "huihui_ai/qwen3-abliterated:14b-v2",
+      "temperature": 0.2,
+      "supports_vision": false,
+      "fallback_tool_parsing": true
+    },
+    "groq": {
+      "label": "Groq (GPT-OSS 120B)",
+      "base_url": "https://api.groq.com/openai/v1",
+      "api_key": "gsk_VOTRE_CLE_GROQ",
+      "model": "openai/gpt-oss-120b",
+      "temperature": 0.2,
+      "supports_vision": false,
+      "fallback_tool_parsing": true
+    },
+    "groq_qwen": {
+      "label": "Groq (Qwen 3.8 27B)",
+      "base_url": "https://api.groq.com/openai/v1",
+      "api_key": "gsk_VOTRE_CLE_GROQ",
+      "model": "qwen/qwen3.8-27b",
       "temperature": 0.2,
       "supports_vision": false,
       "fallback_tool_parsing": true
@@ -20,11 +38,20 @@
     "openrouter": {
       "label": "OpenRouter",
       "base_url": "https://openrouter.ai/api/v1",
-      "api_key": "sk-or-v1-YOUR-KEY",
+      "api_key": "sk-or-v1-VOTRE_CLE",
       "model": "qwen/qwen-2.5-coder-32b-instruct",
       "temperature": 0.2,
       "supports_vision": true,
       "fallback_tool_parsing": false
+    },
+    "ollama_local": {
+      "label": "Ollama Local",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "api_key": "ollama",
+      "model": "qwen2.5-coder:7b",
+      "temperature": 0.2,
+      "supports_vision": false,
+      "fallback_tool_parsing": true
     }
   }
 }

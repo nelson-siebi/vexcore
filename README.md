@@ -37,16 +37,12 @@ copy config.example.json config.json
 python main.py --web
 ```
 
-### Ubuntu / Debian / Kali Linux
+### Ubuntu / Debian / Kali Linux (Installation 1-ligne)
 ```bash
-sudo apt update && sudo apt install -y python3 python3-venv python3-pip git
-git clone https://github.com/nelson-siebi/vexcore.git
-cd vexcore
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp config.example.json config.json
-python main.py --web   # ou python main.py --cli
+sudo apt update && sudo apt install -y curl && curl -fsSL https://raw.githubusercontent.com/nelson-siebi/vexcore/main/install.sh | bash
 ```
+Ensuite, lance simplement : `vexcore` (Web), `vexcore cli` (Terminal), `vexcore root` (Admin système) ou `vexcore update`.  
+Voir le manuel complet dans [`GUIDE_UBUNTU.md`](GUIDE_UBUNTU.md).
 
 ---
 
