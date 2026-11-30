@@ -1620,6 +1620,7 @@
       const a = args || {};
       if (name === "mcp_call" && a.server && a.tool) return `${a.server} · ${a.tool}`;
       if (name === "mcp_get_schema" && a.server && a.tool) return `schema · ${a.server}/${a.tool}`;
+      if (name === "mcp_list") return "mcp_list";
       if ((name === "read_file" || name === "write_file" || name === "edit_file" || name === "delete_file") && a.path) {
         const short = String(a.path).split(/[\\/]/).pop();
         return `${name} · ${short}`;
@@ -1632,6 +1633,29 @@
         return `${name} · ${a.pattern || a.query}`;
       }
       return name;
+    }
+
+    function describeToolAction(name, args) {
+      const a = args || {};
+      const shortPath = a.path ? String(a.path).split(/[\\/]/).pop() : "";
+      if (name === "read_file") return shortPath ? `Lecture de ${shortPath}...` : "Lecture d'un fichier...";
+      if (name === "list_dir") return shortPath && shortPath !== "." ? `Exploration de ${shortPath}...` : "Exploration du dossier...";
+      if (name === "find_files") return a.pattern ? `Recherche des fichiers (${a.pattern})...` : "Exploration des fichiers...";
+      if (name === "grep_search") return a.query ? `Analyse du code (« ${String(a.query).slice(0, 28)} »)...` : "Recherche dans le code...";
+      if (name === "write_file") return shortPath ? `Création de ${shortPath}...` : "Écriture d'un fichier...";
+      if (name === "edit_file") return shortPath ? `Modification de ${shortPath}...` : "Édition d'un fichier...";
+      if (name === "delete_file") return shortPath ? `Suppression de ${shortPath}...` : "Suppression d'un fichier...";
+      if (name === "run_command") {
+        const cmd = a.command ? String(a.command).trim().replace(/\s+/g, " ") : "";
+        return cmd ? `Exécution : ${cmd.length > 36 ? cmd.slice(0, 36) + "…" : cmd}` : "Exécution dans le terminal...";
+      }
+      if (name === "system_info") return "Analyse du système...";
+      if (name === "mcp_list") return "Vérification des serveurs MCP...";
+      if (name === "mcp_get_schema") return a.tool ? `Inspection du schéma ${a.server}/${a.tool}...` : "Inspection d'un outil MCP...";
+      if (name === "mcp_call") return a.tool ? `Appel MCP : ${a.server} · ${a.tool}...` : "Appel d'un outil MCP...";
+      if (name === "reload_mcp") return "Rechargement des serveurs MCP...";
+      if (name === "list_versions" || name === "restore_version") return "Gestion des versions...";
+      return `Exécution : ${name}...`;
     }
 
     function formatElapsed(ms) {
@@ -1659,7 +1683,7 @@
       det.innerHTML = `
         <summary>
           <span class="act-icon"><span class="spinner"></span></span>
-          <span class="act-label">Thinking...</span>
+          <span class="act-label">Connexion au modèle...</span>
           <span class="act-timer">0s</span>
           <span class="chev">▸</span>
         </summary>
@@ -1761,18 +1785,21 @@
         const s = payload.state;
         const labels = {
           idle: "Prêt",
-          thinking: "Thinking...",
-          waiting_approval: "En attente de validation"
+          connecting: "Connexion au modèle...",
+          thinking: "Réflexion en cours...",
+          waiting_approval: "En attente de ta validation..."
         };
-        const label = labels[s] || s.replace("running:", "Working : ");
-        statusText.textContent = label;
+        const label = labels[s] || (s.startsWith("running:") ? null : s);
+        if (label) {
+          statusText.textContent = label;
+        }
         statusText.classList.toggle("busy", s !== "idle");
         isBusy = s !== "idle";
         document.getElementById("stopBtn").style.display = isBusy ? "inline-flex" : "none";
         updateSendButtonState();
         if (s === "idle") {
           finalizeTurnActivity();
-        } else {
+        } else if (label) {
           const turn = ensureTurnActivity();
           turn.labelEl.textContent = label;
         }
@@ -1784,8 +1811,9 @@
         if (!st) return;
         st.reasoning += payload.delta;
         const turn = ensureTurnActivity();
-        turn.labelEl.textContent = "Thinking...";
         if (!st.thoughtEl) {
+          turn.labelEl.textContent = "Réflexion en cours...";
+          statusText.textContent = "Réflexion en cours...";
           const box = document.createElement("div");
           box.className = "activity-thought";
           turn.body.appendChild(box);
@@ -1797,6 +1825,9 @@
         if (!st) return;
         st.text += payload.delta;
         if (!st.msgEl) {
+          const turn = activeTurn;
+          if (turn) turn.labelEl.textContent = "Rédaction de la réponse...";
+          statusText.textContent = "Rédaction de la réponse...";
           const div = document.createElement("div");
           div.className = "msg assistant";
           chat.appendChild(div);
@@ -1840,7 +1871,9 @@
         const turn = ensureTurnActivity();
         turn.actions += 1;
         const pretty = formatToolLabel(payload.name, payload.arguments);
-        turn.labelEl.textContent = `Working : ${pretty}...`;
+        const actionPhrase = describeToolAction(payload.name, payload.arguments);
+        turn.labelEl.textContent = actionPhrase;
+        statusText.textContent = actionPhrase;
         const details = document.createElement("details");
         details.className = `tool-card ${payload.risk || "medium"}`;
         details.style.maxWidth = "100%";

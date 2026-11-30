@@ -100,7 +100,7 @@ class AgentEngine:
             await self.initialize()
 
         self.memory.add_user_message(user_text, images=images)
-        await self.on_event("status", {"state": "thinking"})
+        await self.on_event("status", {"state": "connecting"})
 
         final_text = ""
         try:
@@ -165,7 +165,7 @@ class AgentEngine:
                             wait_s = min(20.0, max(3.0, float(m_wait.group(1)) + 1.0)) if m_wait else (5.0 * (attempt + 1))
                             await self.on_event("status", {"state": f"Limite API, reprise dans {int(wait_s)}s..."})
                             await asyncio.sleep(wait_s)
-                            await self.on_event("status", {"state": "thinking"})
+                            await self.on_event("status", {"state": "connecting"})
                             continue
                         # 2. Handle transient Groq tool-call JSON glitches
                         if attempt < 3 and (
@@ -256,7 +256,7 @@ class AgentEngine:
                         },
                     )
 
-                await self.on_event("status", {"state": "thinking"})
+                await self.on_event("status", {"state": "connecting"})
 
             limit_msg = "Nombre maximal d'étapes atteint pour ce tour. Dis-moi si tu veux que je continue."
             await self.on_event("assistant_text", {"text": limit_msg, "is_final": True})
