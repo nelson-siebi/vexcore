@@ -47,3 +47,11 @@ pip install -r requirements.txt
 cp config.example.json config.json
 python main.py --web   # ou python main.py --cli
 ```
+
+---
+
+## Héberger un modèle non censuré sur Google Colab (GPU T4 gratuit)
+1. Importe [`colab/vexcore_colab_t4.ipynb`](colab/vexcore_colab_t4.ipynb) dans Google Colab (**Exécution → GPU T4**).
+2. Lance les 2 cellules pour démarrer **Ollama** (`huihui_ai/qwen3-abliterated:14b-v2`, contexte 16k) et le tunnel gratuit `cloudflared`.
+3. Colle l'URL `https://....trycloudflare.com/v1` dans **VexCore → ⚙ Paramètres** (`API Key: ollama`).
+
