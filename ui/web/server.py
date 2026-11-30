@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from core.config import ConfigManager, MCP_CONFIG_PATH
@@ -20,6 +20,7 @@ from core.sessions import SessionManager
 from core.versioning import VersionManager
 
 STATIC_HTML = Path(__file__).resolve().parent / "index.html"
+LOGO_PATH = Path(__file__).resolve().parent / "assets" / "vexcore-logo.jpg"
 
 
 class ProfileUpdateRequest(BaseModel):
@@ -46,6 +47,10 @@ def create_app(config: ConfigManager) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     async def index() -> str:
         return STATIC_HTML.read_text(encoding="utf-8")
+
+    @app.get("/assets/vexcore-logo.jpg")
+    async def get_logo() -> FileResponse:
+        return FileResponse(LOGO_PATH, media_type="image/jpeg")
 
     @app.get("/api/config")
     async def get_config() -> JSONResponse:

@@ -1,23 +1,49 @@
-# VexCore
+<p align="center">
+  <img src="ui/web/assets/vexcore-logo.jpg" alt="VexCore Logo" width="120" style="border-radius: 24px;" />
+</p>
 
-Agent d'ingénierie et de cybersécurité autonome, open-source, léger et ultra-modulaire. Conçu pour tourner nativement sous **Windows** et **Linux (Kali, Ubuntu, Debian)** sans Docker ni virtualisation matérielle.
+<h1 align="center">VexCore</h1>
+
+<p align="center">
+  Agent d'ingénierie logicielle et de cybersécurité autonome, open-source, léger et ultra-modulaire.<br/>
+  Tourne nativement sur <strong>Windows</strong>, <strong>Ubuntu</strong>, <strong>Debian</strong> et <strong>Kali Linux</strong> (sans Docker ni virtualisation matérielle).
+</p>
+
+---
 
 ## Architecture Modulaire
 - **`prompts/`** — Prompts système en Markdown assemblés automatiquement (`01_identity.md`, `02_methodology.md`, `03_formatting.md`, `04_tools_and_mcp.md`).
 - **`rules/`** — Règles persistantes de sécurité et de comportement.
 - **`skills/`** — Compétences expertes chargées à la demande (`SKILL.md`).
 - **`extensions/`** — Extensions Python auto-découvertes au démarrage (`register_tools(registry)`).
-- **Lazy MCP (`mcp_servers.json`)** — Seuls les noms d'outils MCP sont injectés dans le contexte ; les schémas sont chargés à la demande via `mcp_get_schema` et exécutés via `mcp_call` (3× à 5× plus rapide).
-- **`.vexcore/`** — Espace de session isolé (`history/` pour le versioning & rollback 1 clic, `scratch/` pour les scripts temporaires, `artifacts/` pour les rapports finaux).
+- **Lazy MCP (`mcp_servers.json`)** — Seuls les noms d'outils MCP sont injectés dans le contexte ; les schémas sont chargés à la demande via `mcp_get_schema` et exécutés via `mcp_call`.
+- **`.vexcore/`** — Espace de session isolé (`sessions/` pour la mémoire persistante, `history/` pour le versioning & rollback 1 clic, `scratch/` pour les scripts temporaires, `artifacts/` pour les rapports finaux).
 
 ## Double Interface
-- **Mode Terminal (CLI)** : `python main.py --cli`
-- **Mode Web temps réel** : `python main.py --web` → `http://127.0.0.1:8000`
-  - Streaming mot par mot, réflexion & activités groupées en bas, plan d'exécution, choix cliquables, rendu Markdown riche (tableaux, alertes, badges de fichiers cliquables), upload d'images et panneau Historique/Restauration.
+- **Mode Web temps réel :** `python main.py --web` → `http://127.0.0.1:8000`
+  - Streaming temps réel, réflexion & activités groupées en bas, plan d'exécution, choix cliquables, explorateur de Workspace, discussions persistantes, rendu Markdown riche (tableaux, alertes, badges de fichiers cliquables) et panneau Historique/Restauration.
+- **Mode Terminal (CLI) :** `python main.py --cli` (partage les mêmes discussions, versions, skills et outils).
+
+---
 
 ## Installation & Lancement
+
+### Windows
+```powershell
+git clone https://github.com/nelson-siebi/vexcore.git
+cd vexcore
+pip install -r requirements.txt
+copy config.example.json config.json
+python main.py --web
+```
+
+### Ubuntu / Debian / Kali Linux
 ```bash
+sudo apt update && sudo apt install -y python3 python3-venv python3-pip git
+git clone https://github.com/nelson-siebi/vexcore.git
+cd vexcore
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp config.example.json config.json
-python main.py --web
+python main.py --web   # ou python main.py --cli
 ```
