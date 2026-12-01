@@ -216,13 +216,19 @@ class AgentEngine:
                     except Exception as exc:
                         last_exc = exc
                         err_str = str(exc).lower()
-                        # 1. Handle HTTP 429 / Rate limit with automatic backoff
+                        # 1. Handle HTTP 429 / Rate limit with automatic backoff (skip long daily TPD quotas)
                         if attempt < 3 and (
                             "429" in err_str
                             or "rate limit" in err_str
                             or "rate_limit" in err_str
                             or "too many requests" in err_str
                         ):
+                            if "tokens per day" in err_str or "tpd" in err_str:
+                                last_exc = RuntimeError(
+                                    "Quota journalier (TPD) atteint sur ce modèle. "
+                                    "Change de modèle dans le sélecteur en bas (ex: Groq Qwen 3.8 27B, Colab T4, OpenRouter ou DeepSeek)."
+                                )
+                                break
                             m_wait = re.search(r"try again in\s+([0-9.]+)\s*s", err_str)
                             wait_s = min(20.0, max(3.0, float(m_wait.group(1)) + 1.0)) if m_wait else (5.0 * (attempt + 1))
                             await self.on_event("status", {"state": f"Limite API, reprise dans {int(wait_s)}s..."})
