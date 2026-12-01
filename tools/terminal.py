@@ -125,13 +125,20 @@ async def run_command(
 
     is_windows = platform.system() == "Windows"
     if is_windows:
-        # Suppress CLIXML progress noise and encode in UTF-16LE Base64 so quotes/$vars never break
-        ps_script = "$ProgressPreference = 'SilentlyContinue'\n" + command
+        # Suppress CLIXML progress noise, unalias curl/wget so real curl.exe works, and encode in UTF-16LE Base64
+        ps_script = (
+            "$ProgressPreference = 'SilentlyContinue'\n"
+            "Remove-Item Alias:curl -ErrorAction SilentlyContinue\n"
+            "Remove-Item Alias:wget -ErrorAction SilentlyContinue\n"
+            + command
+        )
         encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
         proc = await asyncio.create_subprocess_exec(
             "powershell",
             "-NoProfile",
             "-NonInteractive",
+            "-OutputFormat",
+            "Text",
             "-EncodedCommand",
             encoded,
             cwd=str(work_dir),
