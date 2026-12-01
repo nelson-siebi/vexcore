@@ -59,6 +59,7 @@ class AgentEngine:
             subagent_runner=self._run_subagent,
         )
         self._initialized = False
+        self._mcp_bg_task: asyncio.Task[str] | None = None
 
     async def _run_subagent(self, role: str, task: str, allow_write: bool = False) -> str:
         """Runs a lightweight isolated subagent with its own clean memory (max 8 steps)."""
@@ -117,8 +118,14 @@ class AgentEngine:
             return
         self.registry.load_builtin_tools()
         self.registry.load_extensions()
-        await self.reload_mcp()
+        self.registry.sync_mcp_tools()
         self._initialized = True
+        # Load MCP servers asynchronously in the background so the UI & CLI are ready in <0.1s
+        self._mcp_bg_task = asyncio.create_task(self.reload_mcp())
+
+    async def ensure_mcp_ready(self) -> None:
+        if self._mcp_bg_task and not self._mcp_bg_task.done():
+            await self._mcp_bg_task
 
     async def reload_mcp(self) -> str:
         status = await self.mcp.load_all()
@@ -127,6 +134,8 @@ class AgentEngine:
         return json.dumps(status, ensure_ascii=False, indent=2)
 
     async def shutdown(self) -> None:
+        if self._mcp_bg_task and not self._mcp_bg_task.done():
+            self._mcp_bg_task.cancel()
         await self.tasks.kill_all()
         await self.mcp.close_all()
 
@@ -300,6 +309,8 @@ class AgentEngine:
                             continue
 
                     await self.on_event("status", {"state": f"running:{tc.name}"})
+                    if tc.name in {"mcp_list", "mcp_get_schema", "mcp_call"}:
+                        await self.ensure_mcp_ready()
                     t0 = time.perf_counter()
                     output = await self.registry.execute(tc.name, tc.arguments)
                     elapsed_ms = int((time.perf_counter() - t0) * 1000)
