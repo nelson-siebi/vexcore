@@ -1860,25 +1860,48 @@
     }
 
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    let ws = null;
+    let wsReconnectTimer = null;
 
-    ws.onopen = () => {
-      connPill.classList.remove("offline");
-      connPill.innerHTML = '<span class="conn-dot"></span> En ligne';
-    };
-    ws.onclose = () => {
-      isReady = false;
-      isBusy = false;
-      finalizeTurnActivity();
-      const sb = document.getElementById("stopBtn");
-      if (sb) sb.style.display = "none";
-      updateSendButtonState();
-      connPill.classList.add("offline");
-      connPill.innerHTML = '<span class="conn-dot"></span> Déconnecté';
-      statusText.textContent = "Déconnecté — actualise (F5) pour reconnecter";
+    // Load initial config via HTTP immediately so Settings/profiles work even while WS connects
+    fetch("/api/config")
+      .then(r => r.ok ? r.json() : null)
+      .then(cfg => { if (cfg && !currentConfig) renderConfig(cfg); })
+      .catch(() => {});
+
+    connPill.style.cursor = "pointer";
+    connPill.title = "Cliquer pour reconnecter";
+    connPill.onclick = () => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) connectWS();
     };
 
-    ws.onmessage = (ev) => {
+    function connectWS() {
+      if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+
+      ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+      ws.onopen = () => {
+        connPill.classList.remove("offline");
+        connPill.innerHTML = '<span class="conn-dot"></span> En ligne';
+      };
+      ws.onerror = () => {
+        // Handled by onclose which schedules automatic reconnect
+      };
+      ws.onclose = () => {
+        isReady = false;
+        isBusy = false;
+        finalizeTurnActivity();
+        const sb = document.getElementById("stopBtn");
+        if (sb) sb.style.display = "none";
+        updateSendButtonState();
+        connPill.classList.add("offline");
+        connPill.innerHTML = '<span class="conn-dot"></span> Déconnecté';
+        statusText.textContent = "Reconnexion automatique...";
+        wsReconnectTimer = setTimeout(connectWS, 2000);
+      };
+
+      ws.onmessage = (ev) => {
       const { type, payload } = JSON.parse(ev.data);
       if (type === "init") {
         isReady = true;
@@ -2124,6 +2147,9 @@
         welcomeView.style.display = "flex";
       }
     };
+    } // end connectWS
+
+    connectWS();
 
     function renderPlan(steps) {
       if (!activePlanEl || !activePlanEl.isConnected) {
@@ -2566,16 +2592,25 @@
       const name = document.getElementById("profName").value.trim();
       const base_url = document.getElementById("profUrl").value.trim();
       const rawKey = document.getElementById("profKey").value.trim();
-      const existingKey = currentConfig?.profiles[name]?.api_key || "none";
+      const existingKey = currentConfig?.profiles?.[name]?.api_key || "none";
       const api_key = rawKey || existingKey;
       const model = document.getElementById("profModel").value.trim();
       if (!name || !base_url || !model) return alert("Remplis le nom, l'URL et le modèle.");
-      const res = await fetch("/api/profiles", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, base_url, api_key, model, activate: true })
-      });
-      renderConfig(await res.json());
-      closeSettings();
+      try {
+        const res = await fetch("/api/profiles", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, base_url, api_key, model, activate: true })
+        });
+        if (!res.ok) {
+          const errText = await res.text();
+          return alert("Erreur lors de l'enregistrement du profil : " + errText);
+        }
+        renderConfig(await res.json());
+        closeSettings();
+        if (!ws || ws.readyState !== WebSocket.OPEN) connectWS();
+      } catch (err) {
+        alert("Impossible de joindre le serveur VexCore : " + err.message);
+      }
     }
 
     function appendMsg(cls, text, asMarkdown) {
