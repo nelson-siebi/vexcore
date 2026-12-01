@@ -16,6 +16,7 @@ from core.memory import ConversationMemory
 from core.prompts import build_system_prompt
 from core.versioning import VersionManager
 from tools.registry import ToolRegistry
+from tools.tasks import TaskManager
 
 EventCallback = Callable[[str, dict[str, Any]], Awaitable[None]]
 ApprovalCallback = Callable[[str, dict[str, Any], str], Awaitable[bool]]
@@ -44,6 +45,7 @@ class AgentEngine:
         self.llm = LLMClient(config.active_profile)
         self.mcp = MCPManager()
         self.versioning = VersionManager()
+        self.tasks = TaskManager()
         self.registry = ToolRegistry(
             workspace_dir=config.workspace_dir,
             mcp_manager=self.mcp,
@@ -53,8 +55,56 @@ class AgentEngine:
             choices_cb=on_choices,
             focus_cb=self._emit_focus,
             version_manager=self.versioning,
+            task_manager=self.tasks,
+            subagent_runner=self._run_subagent,
         )
         self._initialized = False
+
+    async def _run_subagent(self, role: str, task: str, allow_write: bool = False) -> str:
+        """Runs a lightweight isolated subagent with its own clean memory (max 8 steps)."""
+        await self.on_event("focus_update", {"focus": f"Sous-agent ({role}) en cours..."})
+        sub_mem = ConversationMemory(max_messages=30)
+        sub_mem.add_user_message(task)
+
+        allowed = {"read_file", "list_dir", "find_files", "grep_search", "search_web", "fetch_url", "system_info"}
+        if allow_write:
+            allowed.update({"write_file", "edit_file", "run_command"})
+
+        sub_schemas = [
+            s for s in self.registry.get_openai_schemas() if s["function"]["name"] in allowed
+        ]
+        sub_sys = (
+            f"Tu es un sous-agent spécialisé VexCore ({role}). "
+            f"Workspace : {self.config.workspace_dir}. "
+            "Accomplis uniquement la mission demandée avec tes outils (sans jamais inventer de résultat) "
+            "et rends une synthèse factuelle et concise."
+        )
+
+        last_text = ""
+        for _ in range(8):
+            try:
+                resp = await self.llm.chat_stream(
+                    sub_mem.build_payload(sub_sys), tools=sub_schemas
+                )
+            except Exception as exc:
+                return f"[Sous-agent {role}] Erreur : {exc}"
+
+            if resp.content:
+                last_text = resp.content
+            if not resp.tool_calls:
+                return last_text or f"[Sous-agent {role}] Terminé sans sortie."
+
+            sub_mem.add_assistant_message(
+                resp.content, tool_calls=[tc.to_openai_dict() for tc in resp.tool_calls]
+            )
+            for tc in resp.tool_calls:
+                if tc.name not in allowed:
+                    sub_mem.add_tool_result(tc.id, tc.name, f"Outil non autorisé pour ce sous-agent : {tc.name}")
+                    continue
+                out = await self.registry.execute(tc.name, tc.arguments)
+                sub_mem.add_tool_result(tc.id, tc.name, out)
+
+        return last_text or f"[Sous-agent {role}] Limite d'étapes atteinte."
 
     async def _emit_plan(self, steps: list[dict[str, str]]) -> None:
         await self.on_event("plan_update", {"steps": steps})
@@ -77,6 +127,7 @@ class AgentEngine:
         return json.dumps(status, ensure_ascii=False, indent=2)
 
     async def shutdown(self) -> None:
+        await self.tasks.kill_all()
         await self.mcp.close_all()
 
     def switch_profile(self, profile_name: str) -> dict[str, Any]:

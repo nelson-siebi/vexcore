@@ -81,10 +81,14 @@ VexCore est **100 % compatible OpenAI API** : tu peux basculer à tout moment en
    - **Modèle :** `huihui_ai/qwen3-abliterated:14b-v2`
    - Clique **Enregistrer & Activer**.
 
-### Option B — Groq / OpenRouter / Ollama local
-Dans **⚙ Paramètres** (ou dans `config.json`) :
-- **Groq :** `https://api.groq.com/openai/v1` — modèles `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`
-- **OpenRouter :** `https://openrouter.ai/api/v1` — ex. `qwen/qwen-2.5-coder-32b-instruct`
+### Option B — DeepSeek / Groq / OpenRouter / Mistral / Ollama local
+Dans **⚙ Paramètres** (Web UI), utilise les **boutons Presets 1-clic** (`DeepSeek`, `OpenRouter`, `Groq`, `Colab T4`, `Ollama Local`, `Mistral`) qui pré-remplissent l'URL et le modèle — tu n'as plus qu'à coller ta clé API !
+En mode Terminal (Ubuntu / Kali), tape simplement **`/add-api`** pour lancer l'assistant interactif d'ajout d'API.
+
+- **DeepSeek API :** `https://api.deepseek.com/v1` — `deepseek-chat` ou `deepseek-reasoner`
+- **Groq :** `https://api.groq.com/openai/v1` — `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`
+- **OpenRouter :** `https://openrouter.ai/api/v1` — `qwen/qwen-2.5-coder-32b-instruct`
+- **Mistral :** `https://api.mistral.ai/v1` — `codestral-latest`
 - **Ollama local :** `http://127.0.0.1:11434/v1` — `API Key: ollama`
 
 ---
@@ -109,16 +113,28 @@ Lance `vexcore cli` (Linux) ou `python main.py --cli` (Windows). Commandes slash
 
 | Commande | Description |
 | :--- | :--- |
+| `/add-api` | Assistant interactif pour ajouter/activer DeepSeek, OpenRouter, Groq, Colab, Mistral ou une API custom |
+| `/profile [nom]` | Changer de modèle IA (`colab`, `deepseek`, `groq`, `openrouter`...) |
 | `/sessions [num]` | Lister ou reprendre une discussion enregistrée (partagée avec le Web) |
 | `/new` ou `/clear` | Démarrer une nouvelle discussion |
 | `/workspace [chemin]` | Afficher ou changer de dossier de travail |
+| `/tasks [kill <id>]` | Lister ou arrêter les tâches en arrière-plan (serveurs, scans longs) |
+| `/skills` | Lister les Skills disponibles dans `skills/` |
+| `/status` | Afficher l'état complet (modèle actif, workspace, MCP, tâches) |
 | `/versions` | Voir l'historique des versions de fichiers |
 | `/restore <id>` | Restaurer un fichier à une version précédente |
-| `/profile [nom]` | Changer de modèle IA (`colab`, `groq`, `groq_qwen`, `openrouter`...) |
 | `/mode [smart\|ask_all\|auto]` | Changer le niveau de validation |
 | `/mcp` | Recharger `mcp_servers.json` à chaud |
 | `/image <chemin> <msg>` | Envoyer une image + question |
 | `/exit` | Quitter |
+
+### Outils autonomes intégrés
+VexCore dispose désormais de **24 outils natifs** :
+- **Code & Fichiers :** `read_file`, `write_file`, `edit_file`, `delete_file`, `list_dir`, `find_files`, `grep_search`, `list_versions`, `restore_version`.
+- **Terminal & Tâches de fond :** `run_command`, `run_background`, `manage_task`.
+- **Web :** `search_web` (sans clé API), `fetch_url` (lecture de pages/APIs/serveurs locaux).
+- **Multi-agent & Interaction :** `invoke_subagent` (sous-agent isolé), `update_focus`, `update_plan`, `ask_choices`, `ask_user`.
+- **MCP à la demande :** `mcp_list`, `mcp_get_schema`, `mcp_call`, `reload_mcp`.
 
 ---
 

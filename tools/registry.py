@@ -12,7 +12,10 @@ from core.versioning import VersionManager
 from tools.filesystem import get_filesystem_tool_specs
 from tools.human import get_human_and_meta_tool_specs
 from tools.search import get_search_tool_specs
+from tools.subagent import SubagentRunner, get_subagent_tool_specs
+from tools.tasks import TaskManager, get_task_tool_specs
 from tools.terminal import get_terminal_tool_specs
+from tools.web import get_web_tool_specs
 
 
 class ToolRegistry:
@@ -28,6 +31,8 @@ class ToolRegistry:
         choices_cb: Callable[[str, list[str]], Awaitable[str]] | None = None,
         focus_cb: Callable[[str], Awaitable[None]] | None = None,
         version_manager: VersionManager | None = None,
+        task_manager: TaskManager | None = None,
+        subagent_runner: SubagentRunner | None = None,
     ) -> None:
         self.workspace_dir = workspace_dir
         self.mcp_manager = mcp_manager
@@ -37,6 +42,8 @@ class ToolRegistry:
         self.choices_cb = choices_cb
         self.focus_cb = focus_cb
         self.version_manager = version_manager or VersionManager()
+        self.task_manager = task_manager or TaskManager()
+        self.subagent_runner = subagent_runner
         self._tools: dict[str, dict[str, Any]] = {}
         self.loaded_extensions: list[str] = []
 
@@ -46,10 +53,17 @@ class ToolRegistry:
     def load_builtin_tools(self) -> None:
         for spec in get_terminal_tool_specs(self.workspace_dir):
             self.register(spec)
+        for spec in get_task_tool_specs(self.workspace_dir, self.task_manager):
+            self.register(spec)
         for spec in get_filesystem_tool_specs(self.workspace_dir, self.version_manager):
             self.register(spec)
         for spec in get_search_tool_specs(self.workspace_dir):
             self.register(spec)
+        for spec in get_web_tool_specs():
+            self.register(spec)
+        if self.subagent_runner:
+            for spec in get_subagent_tool_specs(self.subagent_runner):
+                self.register(spec)
         for spec in get_human_and_meta_tool_specs(
             self.ask_user_cb,
             self.reload_mcp_cb,

@@ -44,6 +44,24 @@
       "supports_vision": true,
       "fallback_tool_parsing": false
     },
+    "deepseek": {
+      "label": "DeepSeek API",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key": "sk-VOTRE_CLE_DEEPSEEK",
+      "model": "deepseek-chat",
+      "temperature": 0.2,
+      "supports_vision": false,
+      "fallback_tool_parsing": false
+    },
+    "mistral": {
+      "label": "Mistral / Codestral",
+      "base_url": "https://api.mistral.ai/v1",
+      "api_key": "VOTRE_CLE_MISTRAL",
+      "model": "codestral-latest",
+      "temperature": 0.2,
+      "supports_vision": false,
+      "fallback_tool_parsing": false
+    },
     "ollama_local": {
       "label": "Ollama Local",
       "base_url": "http://127.0.0.1:11434/v1",

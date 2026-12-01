@@ -27,7 +27,7 @@ Depuis n'importe quel dossier de ton terminal :
 | Commande | Action |
 | :--- | :--- |
 | **`vexcore`** | Lance l'interface Web sur **http://127.0.0.1:8000** |
-| **`vexcore cli`** | Lance VexCore directement dans le terminal |
+| **`vexcore cli`** | Lance VexCore directement dans le terminal (avec `/add-api`, `/tasks`, `/skills`, `/sessions`) |
 | **`vexcore root`** | Lance l'interface Web avec droits `root` (pour partitionnement, création d'utilisateurs, admin système) — **validation `Smart` forcée** pour ta sécurité |
 | **`vexcore update`** | Met à jour VexCore depuis GitHub en 1 commande |
 

@@ -13,9 +13,19 @@ from rich.syntax import Syntax
 
 from core.config import ConfigManager
 from core.engine import AgentEngine
+from core.prompts import discover_skills
 from core.sessions import SessionManager
 
 console = Console()
+
+PROVIDER_PRESETS: list[tuple[str, str, str, str, str]] = [
+    ("deepseek", "DeepSeek API", "https://api.deepseek.com/v1", "deepseek-chat", ""),
+    ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "qwen/qwen-2.5-coder-32b-instruct", ""),
+    ("groq", "Groq Cloud", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", ""),
+    ("colab", "Colab T4 (Qwen3 14B)", "https://VOTRE-TUNNEL.trycloudflare.com/v1", "huihui_ai/qwen3-abliterated:14b-v2", "ollama"),
+    ("ollama_local", "Ollama Local", "http://127.0.0.1:11434/v1", "qwen2.5-coder:7b", "ollama"),
+    ("mistral", "Mistral / Codestral", "https://api.mistral.ai/v1", "codestral-latest", ""),
+]
 
 
 def _format_tool_label(name: str, args: dict[str, Any]) -> str:
@@ -26,9 +36,15 @@ def _format_tool_label(name: str, args: dict[str, Any]) -> str:
     if name in {"read_file", "write_file", "edit_file", "delete_file"} and args.get("path"):
         short = str(args["path"]).replace("\\", "/").split("/")[-1]
         return f"{name} · {short}"
-    if name == "run_command" and args.get("command"):
+    if name in {"run_command", "run_background"} and args.get("command"):
         cmd = " ".join(str(args["command"]).split())
-        return f"run_command · {cmd[:48] + '…' if len(cmd) > 48 else cmd}"
+        return f"{name} · {cmd[:48] + '…' if len(cmd) > 48 else cmd}"
+    if name == "search_web" and args.get("query"):
+        return f"search_web · {str(args['query'])[:42]}"
+    if name == "fetch_url" and args.get("url"):
+        return f"fetch_url · {str(args['url'])[:46]}"
+    if name == "invoke_subagent" and args.get("role"):
+        return f"subagent · {args['role']}"
     return name
 
 
@@ -200,12 +216,13 @@ class CLIInterface:
         prof = self.config.active_profile
         console.print(
             Panel(
-                f"[bold cyan]VexCore[/bold cyan] — Mode Terminal\n"
+                f"[bold cyan]VexCore[/bold cyan] — Mode Terminal (Windows / Ubuntu / Kali)\n"
                 f"Profil actif : [bold]{self.config.active_profile_name}[/bold] ({prof.get('model')})\n"
                 f"Workspace : [bold]{self.config.workspace_dir}[/bold]\n"
                 f"Validation : [bold]{self.config.approval_mode}[/bold] | "
-                f"Outils : [bold]{len(self.engine.registry.list_tool_names())}[/bold]\n"
-                f"Commandes : [dim]/help, /sessions, /new, /workspace, /versions, /profile, /mode, /mcp, /exit[/dim]",
+                f"Outils : [bold]{len(self.engine.registry.list_tool_names())}[/bold] | "
+                f"Skills : [bold]{len(discover_skills())}[/bold]\n"
+                f"Commandes : [dim]/help, /add-api, /profile, /tasks, /skills, /sessions, /workspace, /versions, /mcp, /exit[/dim]",
                 border_style="bright_blue",
             )
         )
@@ -240,17 +257,49 @@ class CLIInterface:
         if cmd == "/help":
             console.print(
                 "\n[bold]Commandes VexCore CLI :[/bold]\n"
+                "  /add-api               Assistant rapide pour ajouter une API (DeepSeek, OpenRouter, Groq, Colab, Mistral...)\n"
+                "  /profile [nom]         Afficher ou changer de profil LLM\n"
                 "  /sessions [num]        Lister ou charger une discussion enregistrée\n"
                 "  /new ou /clear         Démarrer une nouvelle discussion\n"
                 "  /workspace [chemin]    Afficher ou changer de dossier de travail\n"
+                "  /tasks [kill <id>]     Lister ou arrêter les tâches en arrière-plan\n"
+                "  /skills                Lister les Skills disponibles dans skills/\n"
+                "  /status                Afficher l'état complet (modèle, workspace, MCP, tâches)\n"
                 "  /versions              Voir l'historique des versions de fichiers\n"
                 "  /restore <id>          Restaurer un fichier à une version précédente\n"
-                "  /profile [nom]         Afficher ou changer de profil LLM (groq, groq_qwen, colab...)\n"
                 "  /mode [smart|ask_all|auto]  Changer le niveau de validation\n"
                 "  /tools                 Lister tous les outils actifs\n"
                 "  /mcp                   Recharger mcp_servers.json\n"
                 "  /image <chemin> <msg>  Envoyer une image + question au modèle\n"
                 "  /exit                  Quitter\n"
+            )
+        elif cmd == "/add-api":
+            await self._wizard_add_api()
+        elif cmd == "/tasks":
+            if len(parts) >= 3 and parts[1].lower() == "kill":
+                console.print(await self.engine.tasks.kill(parts[2]))
+            else:
+                console.print(self.engine.tasks.list_summary())
+        elif cmd == "/skills":
+            skills = discover_skills()
+            if not skills:
+                console.print("[dim]Aucun skill installé dans skills/.[/dim]")
+            else:
+                for s in skills:
+                    console.print(f"  [bold cyan]{s['name']}[/bold cyan] — {s['description']}")
+        elif cmd == "/status":
+            prof = self.config.active_profile
+            mcps = ", ".join(self.engine.mcp.connections.keys()) or "aucun"
+            console.print(
+                Panel(
+                    f"Profil : [bold]{self.config.active_profile_name}[/bold] ({prof.get('model')})\n"
+                    f"URL    : [dim]{prof.get('base_url')}[/dim]\n"
+                    f"Workspace : [bold]{self.config.workspace_dir}[/bold]\n"
+                    f"Validation : [bold]{self.config.approval_mode}[/bold]\n"
+                    f"MCP connectés : [bold]{mcps}[/bold] | Tâches actives : [bold]{len(self.engine.tasks.tasks)}[/bold]",
+                    title="[bold]État VexCore[/bold]",
+                    border_style="cyan",
+                )
             )
         elif cmd == "/sessions":
             items = self.sessions.list_sessions(limit=15)
@@ -338,3 +387,41 @@ class CLIInterface:
         else:
             console.print(f"[yellow]Commande inconnue : {cmd}. Tape /help.[/yellow]")
         return False
+
+    async def _wizard_add_api(self) -> None:
+        console.print("\n[bold cyan]Assistant d'ajout d'API LLM :[/bold cyan]")
+        for i, (pid, label, url, model, _) in enumerate(PROVIDER_PRESETS, 1):
+            console.print(f"  [bold]{i}.[/bold] {label} [dim]({model})[/dim]")
+        console.print(f"  [bold]{len(PROVIDER_PRESETS) + 1}.[/bold] Personnalisé (n'importe quelle API compatible OpenAI)")
+        console.print("Choix [1] > ", end="")
+        raw_choice = (await asyncio.to_thread(input)).strip() or "1"
+
+        if raw_choice.isdigit() and 1 <= int(raw_choice) <= len(PROVIDER_PRESETS):
+            pid, label, default_url, default_model, default_key = PROVIDER_PRESETS[int(raw_choice) - 1]
+        else:
+            pid, label, default_url, default_model, default_key = "custom", "API Custom", "https://", "", ""
+
+        console.print(f"Nom du profil [{pid}] > ", end="")
+        name = (await asyncio.to_thread(input)).strip() or pid
+        console.print(f"Base URL [{default_url}] > ", end="")
+        base_url = (await asyncio.to_thread(input)).strip() or default_url
+        console.print(f"Modèle [{default_model}] > ", end="")
+        model = (await asyncio.to_thread(input)).strip() or default_model
+        key_hint = default_key or "obligatoire"
+        console.print(f"Clé API [{key_hint}] > ", end="")
+        api_key = (await asyncio.to_thread(input)).strip() or default_key or "none"
+
+        self.config.upsert_profile(
+            name,
+            {
+                "label": f"{label} ({model})",
+                "base_url": base_url,
+                "api_key": api_key,
+                "model": model,
+                "temperature": 0.2,
+                "supports_vision": False,
+                "fallback_tool_parsing": True,
+            },
+        )
+        self.engine.switch_profile(name)
+        console.print(f"[green]✓ Profil '{name}' enregistré et activé ({model}) ![/green]")

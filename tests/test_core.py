@@ -35,11 +35,16 @@ async def run_tests() -> None:
     tools = eng.registry.list_tool_names()
     for required in (
         "run_command",
+        "run_background",
+        "manage_task",
         "read_file",
         "write_file",
         "edit_file",
         "find_files",
         "grep_search",
+        "search_web",
+        "fetch_url",
+        "invoke_subagent",
         "update_focus",
         "update_plan",
         "ask_choices",
@@ -47,9 +52,18 @@ async def run_tests() -> None:
         "list_versions",
         "restore_version",
         "reload_mcp",
+        "mcp_list",
+        "mcp_get_schema",
+        "mcp_call",
         "system_info",
     ):
         assert required in tools, f"Outil manquant : {required}"
+
+    # Verify background task start + status + kill
+    bg_out = await eng.registry.execute("run_background", {"command": "python -c \"import time; print('BG_ALIVE'); time.sleep(5)\""})
+    assert "Tâche démarrée en arrière-plan" in bg_out, bg_out
+    bg_list = await eng.registry.execute("manage_task", {"action": "list"})
+    assert "bg_" in bg_list, bg_list
 
     # Verify Lazy MCP: if MCP connected, only mcp_get_schema & mcp_call are in schemas (not 26 raw mcp__ tools!)
     assert not any(t.startswith("mcp__") for t in tools), "Lazy MCP devrait remplacer les outils mcp__ directs"

@@ -1562,8 +1562,16 @@
       <hr style="border:none; border-top:1px solid var(--border); margin:4px 0;" />
 
       <div class="field-group">
-        <span class="section-label">Ajouter / Modifier un profil API</span>
-        <input id="profName" type="text" placeholder="Nom du profil (ex: groq, colab, openrouter)" />
+        <span class="section-label">Ajouter / Modifier un profil API (Presets 1-clic)</span>
+        <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:4px;">
+          <button class="pill-btn" onclick="applyPreset('deepseek')">DeepSeek</button>
+          <button class="pill-btn" onclick="applyPreset('openrouter')">OpenRouter</button>
+          <button class="pill-btn" onclick="applyPreset('groq')">Groq</button>
+          <button class="pill-btn" onclick="applyPreset('colab')">Colab T4</button>
+          <button class="pill-btn" onclick="applyPreset('ollama_local')">Ollama Local</button>
+          <button class="pill-btn" onclick="applyPreset('mistral')">Mistral</button>
+        </div>
+        <input id="profName" type="text" placeholder="Nom du profil (ex: deepseek, groq, colab, openrouter)" />
         <input id="profUrl" type="text" placeholder="Base URL (ex: https://api.groq.com/openai/v1)" />
         <input id="profKey" type="password" placeholder="Clé API (laisser vide pour conserver l'actuelle)" />
         <input id="profModel" type="text" placeholder="Nom du modèle (ex: openai/gpt-oss-120b)" />
@@ -1626,10 +1634,13 @@
         const short = String(a.path).split(/[\\/]/).pop();
         return `${name} · ${short}`;
       }
-      if (name === "run_command" && a.command) {
-        const cmd = String(a.command).trim().replace(/\s+/g, " ");
-        return `run_command · ${cmd.length > 42 ? cmd.slice(0, 42) + "…" : cmd}`;
+      if (name === "run_command" || name === "run_background") {
+        const cmd = a.command ? String(a.command).trim().replace(/\s+/g, " ") : "";
+        return cmd ? `${name} · ${cmd.length > 42 ? cmd.slice(0, 42) + "…" : cmd}` : name;
       }
+      if (name === "search_web" && a.query) return `search_web · ${String(a.query).slice(0, 36)}`;
+      if (name === "fetch_url" && a.url) return `fetch_url · ${String(a.url).slice(0, 40)}`;
+      if (name === "invoke_subagent" && a.role) return `subagent · ${a.role}`;
       if ((name === "find_files" || name === "grep_search") && (a.pattern || a.query)) {
         return `${name} · ${a.pattern || a.query}`;
       }
@@ -1650,6 +1661,11 @@
         const cmd = a.command ? String(a.command).trim().replace(/\s+/g, " ") : "";
         return cmd ? `Exécution : ${cmd.length > 36 ? cmd.slice(0, 36) + "…" : cmd}` : "Exécution dans le terminal...";
       }
+      if (name === "run_background") return "Démarrage d'une tâche en arrière-plan...";
+      if (name === "manage_task") return "Inspection des tâches en arrière-plan...";
+      if (name === "search_web") return a.query ? `Recherche web (« ${String(a.query).slice(0, 30)} »)...` : "Recherche sur le web...";
+      if (name === "fetch_url") return a.url ? `Lecture de ${String(a.url).slice(0, 38)}...` : "Lecture d'une page web...";
+      if (name === "invoke_subagent") return a.role ? `Sous-agent (${a.role}) en cours...` : "Délégation à un sous-agent...";
       if (name === "system_info") return "Analyse du système...";
       if (name === "mcp_list") return "Vérification des serveurs MCP...";
       if (name === "mcp_get_schema") return a.tool ? `Inspection du schéma ${a.server}/${a.tool}...` : "Inspection d'un outil MCP...";
@@ -2310,6 +2326,24 @@
     function reloadMcp() { ws.send(JSON.stringify({ type: "reload_mcp" })); }
     function clearChat() { ws.send(JSON.stringify({ type: "clear" })); }
     function cancelRun() { ws.send(JSON.stringify({ type: "cancel" })); }
+
+    const API_PRESETS = {
+      deepseek: { name: "deepseek", url: "https://api.deepseek.com/v1", model: "deepseek-chat", key: "" },
+      openrouter: { name: "openrouter", url: "https://openrouter.ai/api/v1", model: "qwen/qwen-2.5-coder-32b-instruct", key: "" },
+      groq: { name: "groq", url: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-120b", key: "" },
+      colab: { name: "colab", url: "https://VOTRE-TUNNEL.trycloudflare.com/v1", model: "huihui_ai/qwen3-abliterated:14b-v2", key: "ollama" },
+      ollama_local: { name: "ollama_local", url: "http://127.0.0.1:11434/v1", model: "qwen2.5-coder:7b", key: "ollama" },
+      mistral: { name: "mistral", url: "https://api.mistral.ai/v1", model: "codestral-latest", key: "" }
+    };
+    function applyPreset(id) {
+      const p = API_PRESETS[id];
+      if (!p) return;
+      document.getElementById("profName").value = p.name;
+      document.getElementById("profUrl").value = p.url;
+      document.getElementById("profModel").value = p.model;
+      document.getElementById("profKey").value = p.key;
+      document.getElementById("profKey").focus();
+    }
 
     function openSettings() {
       const active = currentConfig?.profiles[currentConfig.active_profile] || {};
