@@ -53,11 +53,14 @@ class LLMClient:
 
     @staticmethod
     def _build_client(profile: dict[str, Any]) -> AsyncOpenAI:
+        base_url = str(profile.get("base_url") or "").strip().rstrip("/")
+        if "trycloudflare.com" in base_url and not base_url.endswith("/v1"):
+            base_url = base_url + "/v1"
         return AsyncOpenAI(
-            base_url=profile.get("base_url"),
+            base_url=base_url or None,
             api_key=profile.get("api_key") or "none",
             max_retries=0,
-            timeout=45.0,
+            timeout=120.0,
         )
 
     def update_profile(self, profile: dict[str, Any]) -> None:
@@ -92,10 +95,10 @@ class LLMClient:
         try:
             stream = await asyncio.wait_for(
                 self.client.chat.completions.create(**kwargs),
-                timeout=45.0,
+                timeout=120.0,
             )
         except asyncio.TimeoutError as exc:
-            raise TimeoutError("Délai dépassé (45s) lors de la connexion au modèle IA.") from exc
+            raise TimeoutError("Délai dépassé (120s) lors de la connexion au modèle IA.") from exc
         except Exception as exc:
             err_low = str(exc).lower()
             # Only strip `tools` if the endpoint genuinely does not support tool schemas
@@ -108,7 +111,7 @@ class LLMClient:
                 kwargs.pop("tool_choice", None)
                 stream = await asyncio.wait_for(
                     self.client.chat.completions.create(**kwargs),
-                    timeout=45.0,
+                    timeout=120.0,
                 )
             else:
                 raise exc
@@ -119,13 +122,18 @@ class LLMClient:
         in_think_tag = False
 
         stream_iter = stream.__aiter__()
+        first_chunk = True
         while True:
+            chunk_timeout = 120.0 if first_chunk else 45.0
             try:
-                chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=45.0)
+                chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=chunk_timeout)
+                first_chunk = False
             except StopAsyncIteration:
                 break
             except asyncio.TimeoutError as exc:
-                raise TimeoutError("Délai dépassé (45s) pendant le streaming du modèle IA.") from exc
+                raise TimeoutError(
+                    f"Délai dépassé ({int(chunk_timeout)}s) en attente de réponse du modèle IA."
+                ) from exc
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta

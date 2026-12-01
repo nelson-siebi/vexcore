@@ -235,8 +235,8 @@ class AgentEngine:
                             await asyncio.sleep(wait_s)
                             await self.on_event("status", {"state": "connecting"})
                             continue
-                        # 2. Handle transient Groq tool-call JSON glitches or stalled network timeout
-                        if attempt < 3 and (
+                        # 2. Handle transient Groq tool-call JSON glitches or a single network timeout
+                        if attempt == 0 and (
                             isinstance(exc, (TimeoutError, asyncio.TimeoutError))
                             or "timeout" in err_str
                             or "délai dépassé" in err_str
