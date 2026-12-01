@@ -9,7 +9,6 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
-import httpx
 from openai import AsyncOpenAI
 
 DeltaCallback = Callable[[str], Awaitable[None]]
@@ -58,7 +57,7 @@ class LLMClient:
             base_url=profile.get("base_url"),
             api_key=profile.get("api_key") or "none",
             max_retries=0,
-            timeout=httpx.Timeout(connect=15.0, read=45.0, write=30.0, pool=15.0),
+            timeout=45.0,
         )
 
     def update_profile(self, profile: dict[str, Any]) -> None:
