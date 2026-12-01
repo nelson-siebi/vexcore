@@ -1868,10 +1868,14 @@
     };
     ws.onclose = () => {
       isReady = false;
+      isBusy = false;
+      finalizeTurnActivity();
+      const sb = document.getElementById("stopBtn");
+      if (sb) sb.style.display = "none";
       updateSendButtonState();
       connPill.classList.add("offline");
       connPill.innerHTML = '<span class="conn-dot"></span> Déconnecté';
-      statusText.textContent = "Déconnecté";
+      statusText.textContent = "Déconnecté — actualise (F5) pour reconnecter";
     };
 
     ws.onmessage = (ev) => {

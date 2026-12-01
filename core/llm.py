@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+import httpx
 from openai import AsyncOpenAI
 
 DeltaCallback = Callable[[str], Awaitable[None]]
@@ -48,19 +50,20 @@ class LLMClient:
 
     def __init__(self, profile: dict[str, Any]) -> None:
         self.profile = profile
-        self.client = AsyncOpenAI(
+        self.client = self._build_client(profile)
+
+    @staticmethod
+    def _build_client(profile: dict[str, Any]) -> AsyncOpenAI:
+        return AsyncOpenAI(
             base_url=profile.get("base_url"),
             api_key=profile.get("api_key") or "none",
-            timeout=120.0,
+            max_retries=0,
+            timeout=httpx.Timeout(connect=15.0, read=45.0, write=30.0, pool=15.0),
         )
 
     def update_profile(self, profile: dict[str, Any]) -> None:
         self.profile = profile
-        self.client = AsyncOpenAI(
-            base_url=profile.get("base_url"),
-            api_key=profile.get("api_key") or "none",
-            timeout=120.0,
-        )
+        self.client = self._build_client(profile)
 
     async def chat(
         self,
@@ -88,7 +91,12 @@ class LLMClient:
             kwargs["tool_choice"] = "auto"
 
         try:
-            stream = await self.client.chat.completions.create(**kwargs)
+            stream = await asyncio.wait_for(
+                self.client.chat.completions.create(**kwargs),
+                timeout=45.0,
+            )
+        except asyncio.TimeoutError as exc:
+            raise TimeoutError("Délai dépassé (45s) lors de la connexion au modèle IA.") from exc
         except Exception as exc:
             err_low = str(exc).lower()
             # Only strip `tools` if the endpoint genuinely does not support tool schemas
@@ -99,7 +107,10 @@ class LLMClient:
             if tools and unsupported and self.profile.get("fallback_tool_parsing", True):
                 kwargs.pop("tools", None)
                 kwargs.pop("tool_choice", None)
-                stream = await self.client.chat.completions.create(**kwargs)
+                stream = await asyncio.wait_for(
+                    self.client.chat.completions.create(**kwargs),
+                    timeout=45.0,
+                )
             else:
                 raise exc
 
@@ -108,7 +119,14 @@ class LLMClient:
         tc_acc: dict[int, dict[str, str]] = {}
         in_think_tag = False
 
-        async for chunk in stream:
+        stream_iter = stream.__aiter__()
+        while True:
+            try:
+                chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=45.0)
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError as exc:
+                raise TimeoutError("Délai dépassé (45s) pendant le streaming du modèle IA.") from exc
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta
