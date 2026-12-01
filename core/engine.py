@@ -189,13 +189,15 @@ class AgentEngine:
                 last_exc: Exception | None = None
                 for attempt in range(4):
                     try:
-                        call_payload = payload
+                        # Shrink history budget progressively on retries (helps Groq Free 8k TPM limit)
+                        hist_budget = 16000 if attempt == 0 else (9000 if attempt == 1 else 5000)
+                        call_payload = self.memory.build_payload(system_prompt, max_history_chars=hist_budget)
                         call_tools: list[dict[str, Any]] | None = tools_schema
                         if attempt == 3:
                             # Final graceful fallback: ask for a direct Markdown answer without tools
                             call_tools = None
                             call_payload = [
-                                *payload,
+                                *call_payload,
                                 {
                                     "role": "system",
                                     "content": (
