@@ -16,12 +16,13 @@
 - **`rules/`** — Règles persistantes de sécurité et de comportement.
 - **`skills/`** — Compétences expertes chargées à la demande (`SKILL.md`).
 - **`extensions/`** — Extensions Python auto-découvertes au démarrage (`register_tools(registry)`).
-- **Lazy MCP (`mcp_servers.json`)** — Seuls les noms d'outils MCP sont injectés dans le contexte ; les schémas sont chargés à la demande via `mcp_get_schema` et exécutés via `mcp_call`.
+- **Lazy MCP asynchrone (`mcp_servers.json`)** — Les serveurs MCP démarrent en arrière-plan (`<0,1 s` au lancement) avec découverte à la demande (`mcp_list` → `mcp_get_schema` → `mcp_call`) et zéro surcharge de tokens au repos.
+- **Web & Audit intégrés (`tools/web.py`)** — Recherche multi-moteurs sans clé API (`search_web` + sonde de domaine) et `fetch_url` avec extraction texte, design (`mode="design"` : CSS, polices, couleurs, structure), source brute (`mode="raw"`), liens et en-têtes HTTP de sécurité (`inspect_headers=true`).
 - **`.vexcore/`** — Espace de session isolé (`sessions/` pour la mémoire persistante, `history/` pour le versioning & rollback 1 clic, `scratch/` pour les scripts temporaires, `artifacts/` pour les rapports finaux).
 
 ## Double Interface
 - **Mode Web temps réel :** `python main.py --web` → `http://127.0.0.1:8000`
-  - Streaming temps réel, réflexion & activités groupées en bas, plan d'exécution, choix cliquables, explorateur de Workspace, discussions persistantes, rendu Markdown riche (tableaux, alertes, badges de fichiers cliquables) et panneau Historique/Restauration.
+  - Streaming temps réel, réflexion & activités groupées en bas, plan d'exécution, choix cliquables, explorateur de Workspace, discussions persistantes, rendu Markdown riche (tableaux, alertes, badges de fichiers cliquables), panneau Historique/Restauration et **Paramètres structurés en 4 onglets** (*Modèles & API* avec presets 1-clic + détection live des modèles, *Sécurité*, *MCP & Outils*, *Skills*).
 - **Mode Terminal (CLI) :** `python main.py --cli` (partage les mêmes discussions, versions, skills et outils).
 
 ---

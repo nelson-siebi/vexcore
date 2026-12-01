@@ -81,13 +81,13 @@ VexCore est **100 % compatible OpenAI API** : tu peux basculer à tout moment en
    - **Modèle :** `huihui_ai/qwen3-abliterated:14b-v2`
    - Clique **Enregistrer & Activer**.
 
-### Option B — DeepSeek / Groq / OpenRouter / Mistral / Ollama local
-Dans **⚙ Paramètres** (Web UI), utilise les **boutons Presets 1-clic** (`DeepSeek`, `OpenRouter`, `Groq`, `Colab T4`, `Ollama Local`, `Mistral`) qui pré-remplissent l'URL et le modèle — tu n'as plus qu'à coller ta clé API !
+### Option B — OpenRouter (Gratuit), Groq, DeepSeek, Mistral ou Ollama local
+Dans **⚙ Paramètres → Modèles & API** (interface organisée en **4 onglets** : *Modèles & API*, *Sécurité*, *MCP & Outils*, *Skills*), clique sur un **Preset 1-clic** (`OpenRouter (Gratuit)`, `Groq`, `DeepSeek`, `Colab T4`, `Ollama Local`, `Mistral`), colle ta clé API, puis utilise le bouton **↻ Modèles** pour charger la liste réelle des modèles disponibles directement depuis le fournisseur — sans jamais toucher au code !
 En mode Terminal (Ubuntu / Kali), tape simplement **`/add-api`** pour lancer l'assistant interactif d'ajout d'API.
 
-- **DeepSeek API :** `https://api.deepseek.com/v1` — `deepseek-chat` ou `deepseek-reasoner`
+- **OpenRouter (Gratuit) :** `https://openrouter.ai/api/v1` — `meta-llama/llama-3.3-70b-instruct:free` (ou tout modèle `:free`)
 - **Groq :** `https://api.groq.com/openai/v1` — `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`
-- **OpenRouter :** `https://openrouter.ai/api/v1` — `qwen/qwen-2.5-coder-32b-instruct`
+- **DeepSeek API :** `https://api.deepseek.com/v1` — `deepseek-chat` ou `deepseek-reasoner`
 - **Mistral :** `https://api.mistral.ai/v1` — `codestral-latest`
 - **Ollama local :** `http://127.0.0.1:11434/v1` — `API Key: ollama`
 
@@ -132,9 +132,9 @@ Lance `vexcore cli` (Linux) ou `python main.py --cli` (Windows). Commandes slash
 VexCore dispose désormais de **24 outils natifs** :
 - **Code & Fichiers :** `read_file`, `write_file`, `edit_file`, `delete_file`, `list_dir`, `find_files`, `grep_search`, `list_versions`, `restore_version`.
 - **Terminal & Tâches de fond :** `run_command`, `run_background`, `manage_task`.
-- **Web :** `search_web` (sans clé API), `fetch_url` (lecture de pages/APIs/serveurs locaux).
+- **Web & Audit :** `search_web` (recherche multi-moteurs sans clé API + sonde de domaine directe), `fetch_url` (lecture texte/docs API/JSON, analyse design `mode="design"`, code source `mode="raw"`, extraction de liens `include_links=true` et audit d'en-têtes HTTP de sécurité `inspect_headers=true`).
 - **Multi-agent & Interaction :** `invoke_subagent` (sous-agent isolé), `update_focus`, `update_plan`, `ask_choices`, `ask_user`.
-- **MCP à la demande :** `mcp_list`, `mcp_get_schema`, `mcp_call`, `reload_mcp`.
+- **MCP asynchrone à la demande :** `mcp_list`, `mcp_get_schema`, `mcp_call`, `reload_mcp` (démarrage en arrière-plan `<0,1 s`, sans bloquer le chat).
 
 ---
 
