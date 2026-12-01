@@ -1340,6 +1340,74 @@
       padding: 8px 16px;
     }
 
+    /* Structured Tabbed Settings Modal */
+    .settings-shell {
+      width: 780px;
+      max-width: 96vw;
+      height: 580px;
+      max-height: 88vh;
+      padding: 0 !important;
+      overflow: hidden;
+      flex-direction: row !important;
+      gap: 0 !important;
+    }
+    .settings-nav {
+      width: 210px;
+      flex-shrink: 0;
+      background: var(--bg-canvas);
+      border-right: 1px solid var(--border);
+      padding: 18px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .settings-nav h3 { font-size: 0.96rem; padding: 0 8px 10px; color: var(--text); }
+    .stab-btn {
+      text-align: left;
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 0.84rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+    .stab-btn:hover { background: var(--bg-hover); color: var(--text); }
+    .stab-btn.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+    .settings-pane {
+      flex: 1;
+      min-width: 0;
+      padding: 20px 24px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .stab-panel { display: none; flex-direction: column; gap: 14px; }
+    .stab-panel.active { display: flex; }
+    .mode-card {
+      border: 1.5px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      cursor: pointer;
+      background: var(--bg-canvas);
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .mode-card:hover { border-color: var(--accent); }
+    .mode-card.selected { border-color: var(--accent); background: var(--accent-soft); }
+    .mode-card strong { display: block; font-size: 0.88rem; margin-bottom: 3px; }
+    .mode-card span { font-size: 0.8rem; color: var(--text-secondary); line-height: 1.4; }
+    .skill-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 13px;
+      background: var(--bg-canvas);
+    }
+    .skill-card strong { font-size: 0.86rem; color: var(--text); }
+    .skill-card p { font-size: 0.8rem; color: var(--text-secondary); margin-top: 3px; line-height: 1.4; }
+
     @media (max-width: 900px) {
       aside {
         display: none;
@@ -1537,55 +1605,95 @@
     </div>
   </div>
 
-  <!-- Unified Settings Modal (Models, Security, MCP & Tools) -->
+  <!-- Structured Tabbed Settings Modal -->
   <div class="modal-backdrop" id="settingsModal" onclick="if(event.target===this) closeSettings()">
-    <div class="modal" style="width:540px; max-height:86vh; overflow-y:auto;">
-      <div style="display:flex; justify-content:space-between; align-items:center;">
-        <h3>⚙ Paramètres VexCore</h3>
-        <button class="pill-btn" onclick="closeSettings()">Fermer</button>
-      </div>
-
-      <div class="field-group">
-        <label class="section-label" for="profileSelect">Moteur IA actif</label>
-        <select id="profileSelect"></select>
-      </div>
-
-      <div class="field-group">
-        <label class="section-label" for="modeSelect">Mode de validation humaine</label>
-        <select id="modeSelect">
-          <option value="smart">Smart (Recommandé)</option>
-          <option value="ask_all">Tout valider</option>
-          <option value="auto">Automatique</option>
-        </select>
-      </div>
-
-      <hr style="border:none; border-top:1px solid var(--border); margin:4px 0;" />
-
-      <div class="field-group">
-        <span class="section-label">Ajouter / Modifier un profil API (Presets 1-clic)</span>
-        <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:4px;">
-          <button class="pill-btn" onclick="applyPreset('deepseek')">DeepSeek</button>
-          <button class="pill-btn" onclick="applyPreset('openrouter')">OpenRouter</button>
-          <button class="pill-btn" onclick="applyPreset('groq')">Groq</button>
-          <button class="pill-btn" onclick="applyPreset('colab')">Colab T4</button>
-          <button class="pill-btn" onclick="applyPreset('ollama_local')">Ollama Local</button>
-          <button class="pill-btn" onclick="applyPreset('mistral')">Mistral</button>
+    <div class="modal settings-shell">
+      <div class="settings-nav">
+        <h3>⚙ Paramètres</h3>
+        <button class="stab-btn active" data-tab="api" onclick="switchSettingsTab('api', this)">🧠 Modèles & API</button>
+        <button class="stab-btn" data-tab="security" onclick="switchSettingsTab('security', this)">🛡 Sécurité</button>
+        <button class="stab-btn" data-tab="mcp" onclick="switchSettingsTab('mcp', this)">🔌 MCP & Outils</button>
+        <button class="stab-btn" data-tab="skills" onclick="switchSettingsTab('skills', this)">⚡ Skills</button>
+        <div style="margin-top:auto;">
+          <button class="btn-secondary" style="padding:7px 12px; font-size:0.8rem;" onclick="closeSettings()">Fermer</button>
         </div>
-        <input id="profName" type="text" placeholder="Nom du profil (ex: deepseek, groq, colab, openrouter)" />
-        <input id="profUrl" type="text" placeholder="Base URL (ex: https://api.groq.com/openai/v1)" />
-        <input id="profKey" type="password" placeholder="Clé API (laisser vide pour conserver l'actuelle)" />
-        <input id="profModel" type="text" placeholder="Nom du modèle (ex: openai/gpt-oss-120b)" />
-        <button class="btn-primary" style="margin-top:4px;" onclick="saveProfile()">Enregistrer & Activer ce profil</button>
       </div>
 
-      <hr style="border:none; border-top:1px solid var(--border); margin:4px 0;" />
+      <div class="settings-pane">
+        <!-- Tab 1: Models & API -->
+        <div class="stab-panel active" id="stab-api">
+          <div class="field-group">
+            <label class="section-label" for="profileSelect">Profil actif</label>
+            <select id="profileSelect"></select>
+          </div>
 
-      <div class="field-group">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span class="section-label">Outils & MCP actifs (<span id="toolCount">0</span>)</span>
-          <button class="pill-btn" onclick="reloadMcp()">↻ Recharger MCP</button>
+          <div class="field-group">
+            <span class="section-label">Configuration rapide (1 clic)</span>
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">
+              <button class="pill-btn" onclick="applyPreset('openrouter_free')">✨ OpenRouter (Gratuit)</button>
+              <button class="pill-btn" onclick="applyPreset('groq')">Groq</button>
+              <button class="pill-btn" onclick="applyPreset('deepseek')">DeepSeek</button>
+              <button class="pill-btn" onclick="applyPreset('colab')">Colab T4</button>
+              <button class="pill-btn" onclick="applyPreset('ollama_local')">Ollama Local</button>
+              <button class="pill-btn" onclick="applyPreset('mistral')">Mistral</button>
+            </div>
+          </div>
+
+          <div class="field-group" style="gap:8px;">
+            <input id="profName" type="text" placeholder="Nom du profil (ex: openrouter_free, groq, deepseek)" />
+            <input id="profUrl" type="text" placeholder="Base URL (ex: https://openrouter.ai/api/v1)" />
+            <input id="profKey" type="password" placeholder="Clé API (colle ta clé gratuite OpenRouter / Groq / DeepSeek)" />
+            <div style="display:flex; gap:8px;">
+              <input id="profModel" type="text" placeholder="Modèle (ou clique sur Charger)" />
+              <button class="pill-btn" style="flex-shrink:0;" onclick="fetchModelsForForm()" title="Récupérer la liste réelle des modèles disponibles">🔍 Charger</button>
+            </div>
+            <select id="fetchedModelsSelect" style="display:none;" onchange="if(this.value) document.getElementById('profModel').value = this.value;"></select>
+            <div id="fetchModelMsg" style="font-size:0.78rem; color:var(--text-muted);"></div>
+            <button class="btn-primary" onclick="saveProfile()">Enregistrer & Activer ce profil</button>
+          </div>
         </div>
-        <div class="tool-list" id="toolBadges"></div>
+
+        <!-- Tab 2: Security & Approval -->
+        <div class="stab-panel" id="stab-security">
+          <span class="section-label">Niveau de contrôle humain</span>
+          <select id="modeSelect" style="display:none;">
+            <option value="smart">Smart</option>
+            <option value="ask_all">Tout valider</option>
+            <option value="auto">Automatique</option>
+          </select>
+          <div class="mode-card" data-mode="smart" onclick="selectApprovalMode('smart')">
+            <strong>🛡 Smart (Recommandé)</strong>
+            <span>Exécute seul les lectures et diagnostics ; te demande confirmation avant toute modification de fichier, installation ou commande sensible.</span>
+          </div>
+          <div class="mode-card" data-mode="ask_all" onclick="selectApprovalMode('ask_all')">
+            <strong>🔒 Tout valider</strong>
+            <span>Demande ton approbation explicite avant chaque exécution d'outil. Idéal sur un serveur sensible ou en mode root.</span>
+          </div>
+          <div class="mode-card" data-mode="auto" onclick="selectApprovalMode('auto')">
+            <strong>⚡ Automatique</strong>
+            <span>Autonomie totale sans interruption. À utiliser uniquement sur un workspace de test.</span>
+          </div>
+        </div>
+
+        <!-- Tab 3: MCP & Tools -->
+        <div class="stab-panel" id="stab-mcp">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span class="section-label">Configuration <code>mcp_servers.json</code></span>
+            <button class="pill-btn" onclick="reloadMcp()">↻ Recharger MCP</button>
+          </div>
+          <textarea id="mcpJsonEditor" rows="8" style="width:100%; font-family:ui-monospace,monospace; font-size:0.8rem; background:var(--code-bg); color:var(--code-text); border:1px solid var(--border); border-radius:8px; padding:10px;"></textarea>
+          <button class="btn-primary" style="width:auto; align-self:flex-start; padding:8px 16px;" onclick="saveMcpConfig()">Enregistrer & Recharger MCP</button>
+          <div class="field-group" style="margin-top:6px;">
+            <span class="section-label">Outils actifs (<span id="toolCount">0</span>)</span>
+            <div class="tool-list" id="toolBadges"></div>
+          </div>
+        </div>
+
+        <!-- Tab 4: Skills -->
+        <div class="stab-panel" id="stab-skills">
+          <span class="section-label">Skills chargés à la demande (<code>skills/*/SKILL.md</code>)</span>
+          <div id="skillsList" style="display:flex; flex-direction:column; gap:8px;"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -2328,6 +2436,7 @@
     function cancelRun() { ws.send(JSON.stringify({ type: "cancel" })); }
 
     const API_PRESETS = {
+      openrouter_free: { name: "openrouter_free", url: "https://openrouter.ai/api/v1", model: "qwen/qwen3-coder:free", key: "" },
       deepseek: { name: "deepseek", url: "https://api.deepseek.com/v1", model: "deepseek-chat", key: "" },
       openrouter: { name: "openrouter", url: "https://openrouter.ai/api/v1", model: "qwen/qwen-2.5-coder-32b-instruct", key: "" },
       groq: { name: "groq", url: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-120b", key: "" },
@@ -2342,7 +2451,100 @@
       document.getElementById("profUrl").value = p.url;
       document.getElementById("profModel").value = p.model;
       document.getElementById("profKey").value = p.key;
+      document.getElementById("fetchedModelsSelect").style.display = "none";
+      document.getElementById("fetchModelMsg").textContent = "";
       document.getElementById("profKey").focus();
+    }
+
+    function switchSettingsTab(tab, btn) {
+      document.querySelectorAll(".stab-btn").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll(".stab-panel").forEach(p => p.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      const panel = document.getElementById(`stab-${tab}`);
+      if (panel) panel.classList.add("active");
+      if (tab === "mcp") loadMcpEditor();
+      if (tab === "skills") loadSkillsTab();
+    }
+
+    async function selectApprovalMode(mode) {
+      const res = await fetch("/api/settings", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approval_mode: mode })
+      });
+      renderConfig(await res.json());
+      highlightModeCards(mode);
+    }
+
+    function highlightModeCards(mode) {
+      document.querySelectorAll(".mode-card").forEach(c => {
+        c.classList.toggle("selected", c.dataset.mode === mode);
+      });
+    }
+
+    async function fetchModelsForForm() {
+      const base_url = document.getElementById("profUrl").value.trim();
+      const rawKey = document.getElementById("profKey").value.trim();
+      const name = document.getElementById("profName").value.trim();
+      const api_key = rawKey || currentConfig?.profiles[name]?.api_key || "";
+      const msgEl = document.getElementById("fetchModelMsg");
+      const selEl = document.getElementById("fetchedModelsSelect");
+      msgEl.textContent = "Chargement des modèles disponibles...";
+      selEl.style.display = "none";
+      const res = await fetch("/api/models/fetch", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ base_url, api_key })
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        msgEl.textContent = data.error || "Erreur lors du chargement.";
+        return;
+      }
+      const models = data.models || [];
+      if (!models.length) {
+        msgEl.textContent = "Aucun modèle renvoyé par cet endpoint.";
+        return;
+      }
+      selEl.innerHTML = '<option value="">-- Choisir parmi ' + data.total + ' modèles --</option>' +
+        models.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("");
+      selEl.style.display = "block";
+      msgEl.textContent = `✓ ${data.total} modèle(s) détecté(s) (les modèles :free sont en haut).`;
+    }
+
+    async function loadMcpEditor() {
+      const res = await fetch("/api/mcp");
+      const data = await res.json();
+      document.getElementById("mcpJsonEditor").value = JSON.stringify(data, null, 2);
+    }
+
+    async function saveMcpConfig() {
+      try {
+        const parsed = JSON.parse(document.getElementById("mcpJsonEditor").value);
+        await fetch("/api/mcp", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(parsed)
+        });
+        reloadMcp();
+        alert("Configuration MCP enregistrée et rechargée !");
+      } catch (e) {
+        alert("JSON invalide : " + e.message);
+      }
+    }
+
+    async function loadSkillsTab() {
+      const res = await fetch("/api/skills");
+      const data = await res.json();
+      const list = document.getElementById("skillsList");
+      const skills = data.skills || [];
+      if (!skills.length) {
+        list.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;">Aucun Skill installé.</div>';
+        return;
+      }
+      list.innerHTML = skills.map(s => `
+        <div class="skill-card">
+          <strong>⚡ ${escapeHtml(s.name)}</strong>
+          <p>${escapeHtml(s.description || "Skill personnalisé")}</p>
+        </div>
+      `).join("");
     }
 
     function openSettings() {
@@ -2351,6 +2553,7 @@
       document.getElementById("profUrl").value = active.base_url || "";
       document.getElementById("profKey").value = "";
       document.getElementById("profModel").value = active.model || "";
+      highlightModeCards(currentConfig?.approval_mode || "smart");
       document.getElementById("settingsModal").classList.add("open");
     }
     function closeSettings() { document.getElementById("settingsModal").classList.remove("open"); }

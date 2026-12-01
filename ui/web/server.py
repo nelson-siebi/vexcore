@@ -10,12 +10,14 @@ import string
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from core.config import ConfigManager, MCP_CONFIG_PATH
 from core.engine import AgentEngine
+from core.prompts import discover_skills
 from core.sessions import SessionManager
 from core.versioning import VersionManager
 
@@ -101,6 +103,32 @@ def create_app(config: ConfigManager) -> FastAPI:
             json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
         )
         return JSONResponse({"ok": True})
+
+    @app.post("/api/models/fetch")
+    async def fetch_provider_models(payload: dict[str, Any]) -> JSONResponse:
+        base_url = str(payload.get("base_url", "")).rstrip("/")
+        api_key = str(payload.get("api_key", "")).strip()
+        if not base_url:
+            return JSONResponse({"error": "Base URL requise."}, status_code=400)
+        headers = {}
+        if api_key and api_key != "none":
+            headers["Authorization"] = f"Bearer {api_key}"
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                r = await client.get(f"{base_url}/models", headers=headers)
+                r.raise_for_status()
+                body = r.json()
+            raw_list = body.get("data", []) if isinstance(body, dict) else []
+            ids = [str(m.get("id")) for m in raw_list if isinstance(m, dict) and m.get("id")]
+            # Put OpenRouter :free models first for instant discovery
+            ids.sort(key=lambda x: (0 if ":free" in x.lower() else 1, x.lower()))
+            return JSONResponse({"models": ids[:120], "total": len(ids)})
+        except Exception as exc:
+            return JSONResponse({"error": f"Impossible de charger les modèles : {exc}"}, status_code=400)
+
+    @app.get("/api/skills")
+    async def api_list_skills() -> JSONResponse:
+        return JSONResponse({"skills": discover_skills()})
 
     @app.get("/api/file")
     async def read_workspace_file(path: str) -> JSONResponse:
