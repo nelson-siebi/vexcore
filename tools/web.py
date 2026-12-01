@@ -166,6 +166,47 @@ def _merge_results(batches: list[list[dict[str, str]]], limit: int) -> list[dict
     return merged
 
 
+def _extract_design_summary(raw_html: str, base_url: str) -> str:
+    title, desc = _extract_title_and_desc(raw_html)
+    stylesheets = [
+        urljoin(base_url, html.unescape(u))
+        for u in re.findall(
+            r'<link[^>]+rel=["\']stylesheet["\'][^>]+href=["\']([^"\']+)["\']|'
+            r'<link[^>]+href=["\']([^"\']+)["\'][^>]+rel=["\']stylesheet["\']',
+            raw_html,
+            re.IGNORECASE,
+        )
+        for u in u if u
+    ]
+    fonts = sorted(
+        set(
+            re.findall(r"fonts\.googleapis\.com/css2?\?[^\"'\s)>]+", raw_html, re.IGNORECASE)
+            + re.findall(r"font-family\s*:\s*([^;\"'}{]+)", raw_html, re.IGNORECASE)
+        )
+    )[:15]
+    colors = sorted(
+        set(re.findall(r"#[0-9a-fA-F]{3,8}\b|rgba?\([^)]+\)|hsl\([^)]+\)", raw_html))
+    )[:25]
+    css_vars = sorted(set(re.findall(r"--[a-zA-Z0-9_-]+\s*:\s*[^;\"'}{]+", raw_html)))[:25]
+    headings = [
+        _strip_html(h).replace("\n", " ").strip()
+        for h in re.findall(r"(?is)<h[1-3][^>]*>(.*?)</h[1-3]>", raw_html)
+    ][:20]
+
+    lines = [
+        f"### Analyse Design — {title or base_url}",
+        f"- **Description :** {desc or '(aucune)'}",
+        f"- **Feuilles de style ({len(stylesheets)}) :** " + (", ".join(stylesheets[:8]) if stylesheets else "(CSS inline / bundlé)"),
+        f"- **Polices détectées :** " + (", ".join(fonts[:10]) if fonts else "(dans les feuilles CSS externes — utilise fetch_url en mode='raw' sur le CSS)"),
+        f"- **Palette / couleurs inline :** " + (", ".join(colors[:15]) if colors else "(dans le CSS externe)"),
+    ]
+    if css_vars:
+        lines.append("- **Variables CSS :** " + "; ".join(css_vars[:12]))
+    if headings:
+        lines.append("- **Structure / Titres (H1–H3) :**\n  " + "\n  ".join(f"- {h}" for h in headings if h))
+    return "\n".join(lines)
+
+
 def get_web_tool_specs() -> list[dict[str, Any]]:
     async def search_web(query: str, max_results: int = 6) -> str:
         limit = max(1, min(int(max_results), 10))
@@ -214,6 +255,7 @@ def get_web_tool_specs() -> list[dict[str, Any]]:
         max_chars: int = 8000,
         include_links: bool = False,
         inspect_headers: bool = False,
+        mode: str = "text",
     ) -> str:
         if not url.startswith(("http://", "https://")):
             url = "https://" + url
@@ -237,10 +279,17 @@ def get_web_tool_specs() -> list[dict[str, Any]]:
                 hdr_lines.append(f"- `{h}`: {val if val is not None else '(absent)'}")
             parts.append("\n".join(hdr_lines))
 
-        cleaned = _strip_html(raw) if "html" in ctype.lower() else raw
-        if len(cleaned) > cap:
-            cleaned = cleaned[:cap] + "\n...[contenu tronqué]"
-        parts.append("---\n" + cleaned)
+        mode_l = (mode or "text").strip().lower()
+        if mode_l == "design" and "html" in ctype.lower():
+            parts.append("\n" + _extract_design_summary(raw, str(resp.url)))
+        elif mode_l == "raw":
+            body = raw[:cap] + ("\n...[contenu tronqué]" if len(raw) > cap else "")
+            parts.append("---\n" + body)
+        else:
+            cleaned = _strip_html(raw) if "html" in ctype.lower() else raw
+            if len(cleaned) > cap:
+                cleaned = cleaned[:cap] + "\n...[contenu tronqué]"
+            parts.append("---\n" + cleaned)
 
         if include_links and "html" in ctype.lower():
             links = _extract_links(raw, str(resp.url), limit=20)
@@ -270,8 +319,9 @@ def get_web_tool_specs() -> list[dict[str, Any]]:
         {
             "name": "fetch_url",
             "description": (
-                "Télécharge et lit le contenu texte/JSON d'une URL (site web, documentation, API, serveur local). "
-                "Peut aussi lister les liens de navigation (include_links=true) et inspecter les en-têtes HTTP de sécurité (inspect_headers=true)."
+                "Télécharge et analyse une URL (site web, doc API, JSON, CSS, serveur local). "
+                "mode='text' (texte propre), mode='design' (couleurs, polices, feuilles CSS, structure H1-H3), "
+                "mode='raw' (code source HTML/CSS/JSON brut). Optionnel : include_links=true, inspect_headers=true."
             ),
             "parameters": {
                 "type": "object",
@@ -280,6 +330,11 @@ def get_web_tool_specs() -> list[dict[str, Any]]:
                     "max_chars": {"type": "integer", "description": "Limite de caractères (défaut: 8000)."},
                     "include_links": {"type": "boolean", "description": "Inclure les liens de navigation trouvés sur la page (défaut: false)."},
                     "inspect_headers": {"type": "boolean", "description": "Afficher les en-têtes HTTP de sécurité (défaut: false)."},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["text", "design", "raw"],
+                        "description": "Mode d'extraction : 'text' (défaut), 'design' (audit UI/CSS/polices/couleurs), ou 'raw' (source HTML/CSS brut).",
+                    },
                 },
                 "required": ["url"],
             },
