@@ -1,17 +1,40 @@
-"""Native Web Search (DuckDuckGo HTML, no API key) and clean URL reader tools."""
+"""Multi-engine Web Search (Yahoo, Brave, Startpage, DuckDuckGo, Wikipedia via ddgs + domain probe) and URL reader/auditor."""
 
 from __future__ import annotations
 
+import asyncio
 import html
 import re
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import httpx
 
+try:
+    from ddgs import DDGS
+except ImportError:  # pragma: no cover
+    DDGS = None  # type: ignore[assignment]
+
 _UA = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+_SECURITY_HEADERS = (
+    "server",
+    "x-powered-by",
+    "strict-transport-security",
+    "content-security-policy",
+    "x-frame-options",
+    "x-content-type-options",
+    "referrer-policy",
+    "permissions-policy",
+    "access-control-allow-origin",
+)
+
+_SKIP_ASSET_EXTS = (
+    ".css", ".js", ".ico", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+    ".webp", ".woff", ".woff2", ".ttf", ".eot", ".map", ".xml",
 )
 
 
@@ -24,6 +47,41 @@ def _strip_html(raw_html: str) -> str:
     return "\n".join(ln for ln in lines if ln)
 
 
+def _extract_title_and_desc(raw_html: str) -> tuple[str, str]:
+    title_m = re.search(r"(?is)<title[^>]*>(.*?)</title>", raw_html)
+    title = _strip_html(title_m.group(1)).replace("\n", " ").strip() if title_m else ""
+    desc_m = re.search(
+        r'(?is)<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']+)["\']',
+        raw_html,
+    )
+    if not desc_m:
+        desc_m = re.search(
+            r'(?is)<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']description["\']',
+            raw_html,
+        )
+    desc = html.unescape(desc_m.group(1)).strip() if desc_m else ""
+    return title, desc
+
+
+def _extract_links(raw_html: str, base_url: str, limit: int = 20) -> list[str]:
+    seen: set[str] = set()
+    links: list[str] = []
+    for href in re.findall(r'<a[^>]+href=["\']([^"\'#]+)["\']', raw_html, re.IGNORECASE):
+        href = html.unescape(href).strip()
+        if not href or href.startswith(("javascript:", "mailto:", "tel:", "data:")):
+            continue
+        full = urljoin(base_url, href)
+        path_lower = urlparse(full).path.lower()
+        if any(path_lower.endswith(ext) for ext in _SKIP_ASSET_EXTS):
+            continue
+        if full not in seen and full.startswith(("http://", "https://")):
+            seen.add(full)
+            links.append(full)
+            if len(links) >= limit:
+                break
+    return links
+
+
 def _clean_ddg_href(href: str) -> str:
     if "uddg=" in href:
         qs = parse_qs(urlparse(href).query)
@@ -32,48 +90,131 @@ def _clean_ddg_href(href: str) -> str:
     return href
 
 
+def _ddgs_backend_sync(query: str, backend: str, limit: int, timeout: int = 10) -> list[dict[str, str]]:
+    if DDGS is None:
+        return []
+    try:
+        rows = DDGS(timeout=timeout).text(query, max_results=limit, backend=backend)
+        return [
+            {
+                "title": str(r.get("title") or "").strip(),
+                "url": str(r.get("href") or r.get("url") or "").strip(),
+                "snippet": str(r.get("body") or r.get("snippet") or "").strip(),
+                "engine": backend,
+            }
+            for r in (rows or [])
+            if r.get("href") or r.get("url")
+        ]
+    except Exception:
+        return []
+
+
+async def _probe_direct_domains(query: str) -> list[dict[str, str]]:
+    """If the query looks like a brand/product/domain name, probe likely official domains directly."""
+    cleaned = query.strip().lower()
+    if len(cleaned) > 40 or not re.fullmatch(r"[a-z0-9 .-]+", cleaned):
+        return []
+    tokens = [t for t in re.split(r"[\s-]+", cleaned) if t]
+    if not (1 <= len(tokens) <= 2):
+        return []
+
+    candidates: list[str] = []
+    if "." in cleaned and " " not in cleaned:
+        candidates.append(f"https://{cleaned}")
+    else:
+        slug = "".join(tokens)
+        candidates = [f"https://{slug}.com", f"https://{slug}.io", f"https://{slug}.fr", f"https://{slug}.org"]
+
+    async def _check(url: str) -> dict[str, str] | None:
+        try:
+            async with httpx.AsyncClient(
+                headers={"User-Agent": _UA}, follow_redirects=True, timeout=5.0
+            ) as client:
+                resp = await client.get(url)
+                if resp.status_code < 400 and "html" in resp.headers.get("content-type", "").lower():
+                    title, desc = _extract_title_and_desc(resp.text)
+                    snippet = desc or _strip_html(resp.text)[:240].replace("\n", " ")
+                    return {
+                        "title": title or str(resp.url),
+                        "url": str(resp.url),
+                        "snippet": snippet,
+                        "engine": "direct-site",
+                    }
+        except Exception:
+            return None
+        return None
+
+    hits = await asyncio.gather(*[_check(u) for u in candidates])
+    return [h for h in hits if h is not None]
+
+
+def _merge_results(batches: list[list[dict[str, str]]], limit: int) -> list[dict[str, str]]:
+    seen: set[str] = set()
+    merged: list[dict[str, str]] = []
+    for batch in batches:
+        for item in batch:
+            url = item.get("url", "").strip()
+            if not url:
+                continue
+            key = url.rstrip("/").lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(item)
+            if len(merged) >= limit:
+                return merged
+    return merged
+
+
 def get_web_tool_specs() -> list[dict[str, Any]]:
     async def search_web(query: str, max_results: int = 6) -> str:
         limit = max(1, min(int(max_results), 10))
-        try:
-            async with httpx.AsyncClient(
-                headers={"User-Agent": _UA}, follow_redirects=True, timeout=20.0
-            ) as client:
-                resp = await client.post(
-                    "https://html.duckduckgo.com/html/",
-                    data={"q": query},
+        merged: list[dict[str, str]] = []
+
+        if DDGS is not None:
+            # Query multiple real ddgs backends in parallel (Yahoo, Brave, DuckDuckGo, Startpage)
+            wave1 = await asyncio.gather(
+                asyncio.to_thread(_ddgs_backend_sync, query, "yahoo", limit, 10),
+                asyncio.to_thread(_ddgs_backend_sync, query, "brave", limit, 8),
+                asyncio.to_thread(_ddgs_backend_sync, query, "duckduckgo", limit, 8),
+                asyncio.to_thread(_ddgs_backend_sync, query, "startpage", limit, 8),
+            )
+            merged = _merge_results(list(wave1), limit)
+
+            if not merged:
+                wave2 = await asyncio.gather(
+                    asyncio.to_thread(_ddgs_backend_sync, query, "mojeek", limit, 8),
+                    asyncio.to_thread(_ddgs_backend_sync, query, "wikipedia", limit, 8),
                 )
-                resp.raise_for_status()
-                body = resp.text
-        except Exception as exc:
-            return f"Erreur de recherche web : {exc}"
+                merged = _merge_results(list(wave2), limit)
 
-        links = re.findall(
-            r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
-            body,
-            re.IGNORECASE | re.DOTALL,
-        )
-        snippets = re.findall(
-            r'<a[^>]+class="result__snippet"[^>]*>(.*?)</a>|<div[^>]+class="result__snippet"[^>]*>(.*?)</div>',
-            body,
-            re.IGNORECASE | re.DOTALL,
-        )
+        # Smart fallback: if query looks like a brand/domain name and engines returned nothing, probe directly
+        if not merged:
+            merged = await _probe_direct_domains(query)
 
-        if not links:
-            return f"Aucun résultat web trouvé pour : {query}"
+        if not merged:
+            return (
+                f"Aucun résultat web trouvé pour : « {query} ». "
+                "Astuce : si tu cherches un site précis, essaie fetch_url('https://...') "
+                "ou reformule la requête avec des mots-clés plus larges."
+            )
 
-        out: list[str] = [f"Résultats web pour « {query} » :"]
-        for i, (href, raw_title) in enumerate(links[:limit]):
-            title = _strip_html(raw_title).replace("\n", " ").strip()
-            url = _clean_ddg_href(html.unescape(href))
-            snip = ""
-            if i < len(snippets):
-                raw_snip = snippets[i][0] or snippets[i][1]
-                snip = _strip_html(raw_snip).replace("\n", " ").strip()
-            out.append(f"{i + 1}. **{title}**\n   URL: {url}\n   {snip}")
+        engines = sorted({r["engine"] for r in merged if r.get("engine")})
+        out: list[str] = [f"Résultats web pour « {query} » (sources: {', '.join(engines)}) :"]
+        for i, item in enumerate(merged[:limit], 1):
+            out.append(
+                f"{i}. **{item['title'] or item['url']}**\n"
+                f"   URL: {item['url']}\n"
+                f"   {item['snippet']}"
+            )
         return "\n".join(out)
 
-    async def fetch_url(url: str, max_chars: int = 8000) -> str:
+    async def fetch_url(
+        url: str,
+        max_chars: int = 8000,
+        include_links: bool = False,
+        inspect_headers: bool = False,
+    ) -> str:
         if not url.startswith(("http://", "https://")):
             url = "https://" + url
         cap = max(500, min(int(max_chars), 20000))
@@ -87,17 +228,33 @@ def get_web_tool_specs() -> list[dict[str, Any]]:
         except Exception as exc:
             return f"Erreur lors de la lecture de '{url}' : {exc}"
 
+        parts: list[str] = [f"HTTP {resp.status_code} ({ctype}) — {resp.url}"]
+
+        if inspect_headers:
+            hdr_lines = ["\n### En-têtes HTTP & Sécurité"]
+            for h in _SECURITY_HEADERS:
+                val = resp.headers.get(h)
+                hdr_lines.append(f"- `{h}`: {val if val is not None else '(absent)'}")
+            parts.append("\n".join(hdr_lines))
+
         cleaned = _strip_html(raw) if "html" in ctype.lower() else raw
         if len(cleaned) > cap:
             cleaned = cleaned[:cap] + "\n...[contenu tronqué]"
-        return f"HTTP {resp.status_code} ({ctype}) — {resp.url}\n---\n{cleaned}"
+        parts.append("---\n" + cleaned)
+
+        if include_links and "html" in ctype.lower():
+            links = _extract_links(raw, str(resp.url), limit=20)
+            if links:
+                parts.append("\n### Liens détectés\n" + "\n".join(f"- {lnk}" for lnk in links))
+
+        return "\n".join(parts)
 
     return [
         {
             "name": "search_web",
             "description": (
-                "Effectue une recherche sur le web (documentation, CVE, erreurs techniques, infos à jour) "
-                "et retourne les titres, URLs et résumés."
+                "Effectue une recherche multi-moteurs sur le web (Yahoo, Brave, DuckDuckGo, Startpage, Wikipedia + sonde de domaine) "
+                "pour trouver des sites, entreprises, documentations, CVE ou informations à jour."
             ),
             "parameters": {
                 "type": "object",
@@ -113,13 +270,16 @@ def get_web_tool_specs() -> list[dict[str, Any]]:
         {
             "name": "fetch_url",
             "description": (
-                "Télécharge et lit le contenu texte/JSON d'une URL (documentation, API, ou serveur local http://127.0.0.1:...)."
+                "Télécharge et lit le contenu texte/JSON d'une URL (site web, documentation, API, serveur local). "
+                "Peut aussi lister les liens de navigation (include_links=true) et inspecter les en-têtes HTTP de sécurité (inspect_headers=true)."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "url": {"type": "string", "description": "URL complète à lire."},
                     "max_chars": {"type": "integer", "description": "Limite de caractères (défaut: 8000)."},
+                    "include_links": {"type": "boolean", "description": "Inclure les liens de navigation trouvés sur la page (défaut: false)."},
+                    "inspect_headers": {"type": "boolean", "description": "Afficher les en-têtes HTTP de sécurité (défaut: false)."},
                 },
                 "required": ["url"],
             },

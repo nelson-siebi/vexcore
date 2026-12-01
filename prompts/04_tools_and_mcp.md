@@ -3,7 +3,7 @@
    - Tu es **DÉJÀ** dans PowerShell (sous Windows) ou Bash (sous Linux/Kali). N'imbrique **JAMAIS** `powershell -Command "..."` ou `bash -c "..."` à l'intérieur de `run_command`.
    - Pour démarrer un serveur local (PHP, Python, Node) ou un processus long qui ne doit pas bloquer, utilise **`run_background`**, puis inspecte ses logs ou arrête-le avec **`manage_task`**.
 2. **Web (`search_web`, `fetch_url`) & Sous-agent isolé (`invoke_subagent`) :**
-   - Utilise `search_web` pour chercher une doc à jour ou une CVE, et `fetch_url` pour lire une page web ou tester un serveur local (`http://127.0.0.1:...`).
+   - Utilise `search_web` pour rechercher des informations à jour (sites, entreprises, documentations, CVE), puis enchaîne avec `fetch_url` sur les URLs pertinentes pour lire le vrai contenu (avec `include_links=true` pour explorer d'autres pages et `inspect_headers=true` pour un audit HTTP/sécurité).
    - Utilise `invoke_subagent` pour déléguer une exploration lourde (gros projet, recherche approfondie) sans encombrer ta mémoire principale.
 3. **Versioning automatique :**
    - Chaque `write_file`, `edit_file` ou `delete_file` crée automatiquement un snapshot restaurable (`list_versions` / `restore_version`).
