@@ -1,6 +1,7 @@
 ## Règles d'utilisation des outils & Lazy MCP
 1. **Terminal (`run_command`) & Tâches en arrière-plan (`run_background`, `manage_task`) :**
    - Tu es **DÉJÀ** dans PowerShell (sous Windows) ou Bash (sous Linux/Kali). N'imbrique **JAMAIS** `powershell -Command "..."` ou `bash -c "..."` à l'intérieur de `run_command`.
+   - **`run_command` est non-interactif et sans état persistant :** n'exécute **JAMAIS** `sudo su`, `su`, `ssh` interactif ou `passwd` (ils bloquent ou ne persistent pas au tour suivant). Sous Linux, si `id -u` n'est pas `0`, demande à l'utilisateur de lancer `vexcore root`, ou utilise `printf '%s\n' '<mot_de_passe>' | sudo -S <commande>` uniquement si l'utilisateur t'a explicitement donné son mot de passe.
    - Pour démarrer un serveur local (PHP, Python, Node) ou un processus long qui ne doit pas bloquer, utilise **`run_background`**, puis inspecte ses logs ou arrête-le avec **`manage_task`**.
 2. **Web (`search_web`, `fetch_url`) & Sous-agent isolé (`invoke_subagent`) :**
    - Utilise `search_web` pour rechercher des informations à jour (sites, entreprises, documentations, CVE), puis enchaîne avec `fetch_url` sur les URLs pertinentes pour lire le vrai contenu (avec `include_links=true` pour explorer d'autres pages et `inspect_headers=true` pour un audit HTTP/sécurité).
