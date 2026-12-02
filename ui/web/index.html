@@ -1840,12 +1840,11 @@
       if (activeTurn.interval) clearInterval(activeTurn.interval);
       const elapsed = formatElapsed(Date.now() - activeTurn.startTime);
       const actCount = activeTurn.actions;
-      activeTurn.iconEl.textContent = "";
+      activeTurn.iconEl.textContent = "✓";
       activeTurn.labelEl.textContent = actCount
-        ? `Worked for ${elapsed} · ${actCount} action${actCount > 1 ? "s" : ""}`
-        : `Worked for ${elapsed}`;
+        ? `Terminé en ${elapsed} · ${actCount} action${actCount > 1 ? "s" : ""} (voir le détail)`
+        : `Terminé en ${elapsed}`;
       activeTurn.timerEl.textContent = "";
-      // Never force open or close — respect user's toggle!
       activeTurn = null;
     }
 
