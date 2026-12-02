@@ -6,6 +6,7 @@ import asyncio
 import json
 from typing import Any
 
+import httpx
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
@@ -19,10 +20,10 @@ from core.sessions import SessionManager
 console = Console()
 
 PROVIDER_PRESETS: list[tuple[str, str, str, str, str]] = [
-    ("deepseek", "DeepSeek API", "https://api.deepseek.com/v1", "deepseek-chat", ""),
-    ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "qwen/qwen-2.5-coder-32b-instruct", ""),
-    ("groq", "Groq Cloud", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", ""),
+    ("openrouter_free", "OpenRouter (Gratuit)", "https://openrouter.ai/api/v1", "meta-llama/llama-3.3-70b-instruct:free", ""),
+    ("groq", "Groq Cloud (GPT-OSS 120B)", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", ""),
     ("colab", "Colab T4 (Qwen3 14B)", "https://VOTRE-TUNNEL.trycloudflare.com/v1", "huihui_ai/qwen3-abliterated:14b-v2", "ollama"),
+    ("deepseek", "DeepSeek API", "https://api.deepseek.com/v1", "deepseek-chat", ""),
     ("ollama_local", "Ollama Local", "http://127.0.0.1:11434/v1", "qwen2.5-coder:7b", "ollama"),
     ("mistral", "Mistral / Codestral", "https://api.mistral.ai/v1", "codestral-latest", ""),
 ]
@@ -222,7 +223,7 @@ class CLIInterface:
                 f"Validation : [bold]{self.config.approval_mode}[/bold] | "
                 f"Outils : [bold]{len(self.engine.registry.list_tool_names())}[/bold] | "
                 f"Skills : [bold]{len(discover_skills())}[/bold]\n"
-                f"Commandes : [dim]/help, /add-api, /profile, /tasks, /skills, /sessions, /workspace, /versions, /mcp, /exit[/dim]",
+                f"Astuce : tape [bold yellow]/settings[/bold yellow] (ou [bold yellow]/menu[/bold yellow]) pour configurer tes modèles IA facilement, ou [dim]/help[/dim].",
                 border_style="bright_blue",
             )
         )
@@ -257,8 +258,9 @@ class CLIInterface:
         if cmd == "/help":
             console.print(
                 "\n[bold]Commandes VexCore CLI :[/bold]\n"
-                "  /add-api               Assistant rapide pour ajouter une API (DeepSeek, OpenRouter, Groq, Colab, Mistral...)\n"
-                "  /profile [nom]         Afficher ou changer de profil LLM\n"
+                "  /settings (ou /menu)   Menu interactif complet (modèles IA, clés API, mode sécurité, workspace, MCP)\n"
+                "  /add-api               Assistant rapide pour ajouter une API (OpenRouter Gratuit, Groq, Colab, DeepSeek...)\n"
+                "  /profile [nom|num]     Afficher ou changer de profil LLM (sélection par numéro)\n"
                 "  /sessions [num]        Lister ou charger une discussion enregistrée\n"
                 "  /new ou /clear         Démarrer une nouvelle discussion\n"
                 "  /workspace [chemin]    Afficher ou changer de dossier de travail\n"
@@ -273,6 +275,8 @@ class CLIInterface:
                 "  /image <chemin> <msg>  Envoyer une image + question au modèle\n"
                 "  /exit                  Quitter\n"
             )
+        elif cmd in {"/settings", "/config", "/menu"}:
+            await self._menu_settings()
         elif cmd == "/add-api":
             await self._wizard_add_api()
         elif cmd == "/tasks":
@@ -352,15 +356,16 @@ class CLIInterface:
                 console.print(self.engine.versioning.restore(parts[1]))
         elif cmd == "/profile":
             if len(parts) == 1:
-                console.print(
-                    f"Profil actif : [bold]{self.config.active_profile_name}[/bold]\n"
-                    f"Disponibles : {', '.join(self.config.data['profiles'].keys())}"
-                )
+                await self._pick_profile_interactive()
             else:
+                target = parts[1]
+                names = list(self.config.data["profiles"].keys())
+                if target.isdigit() and 1 <= int(target) <= len(names):
+                    target = names[int(target) - 1]
                 try:
-                    prof = self.engine.switch_profile(parts[1])
+                    prof = self.engine.switch_profile(target)
                     console.print(
-                        f"[green]Profil basculé sur {parts[1]} ({prof['model']})[/green]"
+                        f"[green]✓ Profil basculé sur {target} ({prof['model']})[/green]"
                     )
                 except KeyError as exc:
                     console.print(f"[red]{exc}[/red]")
@@ -388,8 +393,83 @@ class CLIInterface:
             console.print(f"[yellow]Commande inconnue : {cmd}. Tape /help.[/yellow]")
         return False
 
+    async def _pick_profile_interactive(self) -> None:
+        profiles = self.config.data.get("profiles", {})
+        names = list(profiles.keys())
+        console.print("\n[bold cyan]Modèles / Profils IA configurés :[/bold cyan]")
+        for i, name in enumerate(names, 1):
+            p = profiles[name]
+            mark = "[green]●[/green]" if name == self.config.active_profile_name else " "
+            console.print(
+                f" {mark} [bold]{i}.[/bold] [bold]{name}[/bold] — {p.get('model')} [dim]({p.get('base_url')})[/dim]"
+            )
+        console.print("Numéro du profil à activer (Entrée pour annuler) > ", end="")
+        raw = (await asyncio.to_thread(input)).strip()
+        if not raw:
+            return
+        target = names[int(raw) - 1] if raw.isdigit() and 1 <= int(raw) <= len(names) else raw
+        try:
+            prof = self.engine.switch_profile(target)
+            console.print(f"[green]✓ Profil activé : {target} ({prof['model']})[/green]")
+        except KeyError as exc:
+            console.print(f"[red]{exc}[/red]")
+
+    async def _menu_settings(self) -> None:
+        while True:
+            prof = self.config.active_profile
+            console.print(
+                Panel(
+                    f"[bold]1.[/bold] Changer de modèle IA actif [dim](actuel : {self.config.active_profile_name} · {prof.get('model')})[/dim]\n"
+                    f"[bold]2.[/bold] Ajouter / Modifier une API IA [dim](OpenRouter Gratuit, Groq, Colab T4, DeepSeek, Ollama...)[/dim]\n"
+                    f"[bold]3.[/bold] Mode de validation sécurité [dim](actuel : {self.config.approval_mode})[/dim]\n"
+                    f"[bold]4.[/bold] Changer le dossier Workspace [dim](actuel : {self.config.workspace_dir})[/dim]\n"
+                    f"[bold]5.[/bold] Voir l'état complet (MCP, Skills, Tâches)\n"
+                    f"[bold]6.[/bold] Recharger les serveurs MCP\n"
+                    f"[bold]0.[/bold] Retour au chat",
+                    title="[bold cyan]⚙ Paramètres VexCore[/bold cyan]",
+                    border_style="cyan",
+                )
+            )
+            console.print("Choix [0] > ", end="")
+            choice = (await asyncio.to_thread(input)).strip() or "0"
+            if choice == "0":
+                return
+            elif choice == "1":
+                await self._pick_profile_interactive()
+            elif choice == "2":
+                await self._wizard_add_api()
+            elif choice == "3":
+                console.print("\n  [bold]1.[/bold] smart (Recommandé : lecture auto, écriture/commandes sensibles demandent accord)")
+                console.print("  [bold]2.[/bold] ask_all (Demande accord avant chaque outil)")
+                console.print("  [bold]3.[/bold] auto (Tout exécuter sans demander)")
+                console.print("Choix [1] > ", end="")
+                m_raw = (await asyncio.to_thread(input)).strip() or "1"
+                mode_map = {"1": "smart", "2": "ask_all", "3": "auto"}
+                mode = mode_map.get(m_raw, m_raw)
+                try:
+                    self.config.approval_mode = mode
+                    console.print(f"[green]✓ Mode validation défini sur : {mode}[/green]")
+                except ValueError as exc:
+                    console.print(f"[red]{exc}[/red]")
+            elif choice == "4":
+                console.print(f"Nouveau chemin Workspace [{self.config.workspace_dir}] > ", end="")
+                new_ws = (await asyncio.to_thread(input)).strip().strip('"')
+                if new_ws:
+                    try:
+                        p = self.config.set_workspace_dir(new_ws)
+                        self.engine.refresh_llm()
+                        console.print(f"[green]✓ Workspace : {p}[/green]")
+                    except ValueError as exc:
+                        console.print(f"[red]{exc}[/red]")
+            elif choice == "5":
+                await self._handle_slash("/status")
+            elif choice == "6":
+                console.print(await self.engine.reload_mcp())
+            else:
+                console.print("[yellow]Choix invalide.[/yellow]")
+
     async def _wizard_add_api(self) -> None:
-        console.print("\n[bold cyan]Assistant d'ajout d'API LLM :[/bold cyan]")
+        console.print("\n[bold cyan]Assistant d'ajout / modification d'API LLM :[/bold cyan]")
         for i, (pid, label, url, model, _) in enumerate(PROVIDER_PRESETS, 1):
             console.print(f"  [bold]{i}.[/bold] {label} [dim]({model})[/dim]")
         console.print(f"  [bold]{len(PROVIDER_PRESETS) + 1}.[/bold] Personnalisé (n'importe quelle API compatible OpenAI)")
@@ -405,11 +485,39 @@ class CLIInterface:
         name = (await asyncio.to_thread(input)).strip() or pid
         console.print(f"Base URL [{default_url}] > ", end="")
         base_url = (await asyncio.to_thread(input)).strip() or default_url
-        console.print(f"Modèle [{default_model}] > ", end="")
-        model = (await asyncio.to_thread(input)).strip() or default_model
+        if "trycloudflare.com" in base_url and not base_url.rstrip("/").endswith("/v1"):
+            base_url = base_url.rstrip("/") + "/v1"
         key_hint = default_key or "obligatoire"
         console.print(f"Clé API [{key_hint}] > ", end="")
         api_key = (await asyncio.to_thread(input)).strip() or default_key or "none"
+
+        # Optional live model discovery from provider /models endpoint
+        detected_models: list[str] = []
+        try:
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key and api_key != "none" else {}
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                r = await client.get(f"{base_url.rstrip('/')}/models", headers=headers)
+                if r.status_code == 200:
+                    data = r.json().get("data", [])
+                    detected_models = [str(m.get("id")) for m in data if isinstance(m, dict) and m.get("id")]
+        except Exception:
+            detected_models = []
+
+        if detected_models:
+            free_first = [m for m in detected_models if ":free" in m]
+            sample = (free_first[:10] if free_first else detected_models[:10])
+            console.print(f"\n[green]✓ {len(detected_models)} modèle(s) détecté(s) sur cette API :[/green]")
+            for idx, m_id in enumerate(sample, 1):
+                console.print(f"  [bold]{idx}.[/bold] {m_id}")
+            console.print(f"Modèle (numéro ou nom) [{default_model}] > ", end="")
+            raw_m = (await asyncio.to_thread(input)).strip()
+            if raw_m.isdigit() and 1 <= int(raw_m) <= len(sample):
+                model = sample[int(raw_m) - 1]
+            else:
+                model = raw_m or default_model
+        else:
+            console.print(f"Modèle [{default_model}] > ", end="")
+            model = (await asyncio.to_thread(input)).strip() or default_model
 
         self.config.upsert_profile(
             name,

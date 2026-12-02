@@ -113,8 +113,9 @@ Lance `vexcore cli` (Linux) ou `python main.py --cli` (Windows). Commandes slash
 
 | Commande | Description |
 | :--- | :--- |
-| `/add-api` | Assistant interactif pour ajouter/activer DeepSeek, OpenRouter, Groq, Colab, Mistral ou une API custom |
-| `/profile [nom]` | Changer de modèle IA (`colab`, `deepseek`, `groq`, `openrouter`...) |
+| `/settings` (ou `/menu`) | Menu interactif complet (changer de modèle par numéro, ajouter une API avec détection live des modèles, sécurité, workspace, MCP) |
+| `/add-api` | Assistant rapide pour ajouter/activer OpenRouter (Gratuit), Groq, Colab, DeepSeek, Mistral ou une API custom |
+| `/profile [nom\|num]` | Changer de modèle IA par numéro ou par nom (`colab`, `deepseek`, `groq`, `openrouter`...) |
 | `/sessions [num]` | Lister ou reprendre une discussion enregistrée (partagée avec le Web) |
 | `/new` ou `/clear` | Démarrer une nouvelle discussion |
 | `/workspace [chemin]` | Afficher ou changer de dossier de travail |
