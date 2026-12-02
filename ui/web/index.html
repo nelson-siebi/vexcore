@@ -1533,6 +1533,7 @@
               <input type="file" id="imageInput" multiple style="display:none" />
             </label>
             <select id="inlineProfileSelect" class="inline-model-select" title="Changer rapidement de modèle"></select>
+            <button class="pill-btn" id="tasksBtn" onclick="openTasksModal()" title="Voir les tâches en arrière-plan">⚡ Tâches</button>
             <button class="pill-btn" onclick="openHistory()" title="Voir les versions sauvegardées">🕒 Versions</button>
           </div>
           <div style="display:flex; gap:8px; align-items:center;">
@@ -1557,6 +1558,19 @@
   <button id="scrollBottomBtn" title="Revenir en bas" onclick="scrollBottom(true)">↓</button>
 
   <!-- History / Versioning Modal -->
+  <!-- Background Tasks Modal -->
+  <div class="modal-backdrop" id="tasksModal" onclick="if(event.target===this) closeTasksModal()">
+    <div class="modal" style="max-width:680px;">
+      <div class="modal-header">
+        <h3>⚡ Tâches en arrière-plan (Temps réel)</h3>
+        <button class="icon-btn" onclick="closeTasksModal()">✕</button>
+      </div>
+      <div class="modal-body" id="tasksList" style="max-height:62vh; overflow-y:auto; display:flex; flex-direction:column; gap:10px;">
+        <div style="color:var(--text-muted); font-size:0.85rem;">Aucune tâche en arrière-plan.</div>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="historyModal" onclick="if(event.target===this) closeHistory()">
     <div class="modal" style="width:620px; max-height:82vh;">
       <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -2142,6 +2156,8 @@
         chat.appendChild(box);
         inp.focus();
         scrollBottom();
+      } else if (type === "task_update") {
+        renderTasksPanel(payload.tasks || [], payload.event, payload.task);
       } else if (type === "cleared") {
         chat.innerHTML = "";
         activePlanEl = null;
@@ -2526,6 +2542,75 @@
       attachedImages = [];
       attachedFiles = [];
       imagePreview.innerHTML = "";
+    }
+
+    let bgTasks = [];
+    let tasksPollTimer = null;
+
+    function renderTasksPanel(tasks, evType, changedTask) {
+      bgTasks = tasks || [];
+      const runningCount = bgTasks.filter(t => t.running).length;
+      const btn = document.getElementById("tasksBtn");
+      if (btn) {
+        btn.textContent = runningCount ? `⚡ Tâches (${runningCount})` : (bgTasks.length ? `⚡ Tâches (${bgTasks.length})` : "⚡ Tâches");
+        btn.style.borderColor = runningCount ? "var(--accent)" : "";
+        btn.style.color = runningCount ? "var(--accent)" : "";
+      }
+      if (evType === "finished" && changedTask && !isBusy) {
+        statusText.textContent = `✓ Tâche ${changedTask.id} terminée (${changedTask.status})`;
+      }
+      const list = document.getElementById("tasksList");
+      if (!list) return;
+      if (!bgTasks.length) {
+        list.innerHTML = '<div style="color:var(--text-muted); font-size:0.85rem;">Aucune tâche en arrière-plan.</div>';
+        return;
+      }
+      list.innerHTML = bgTasks.map(t => {
+        const badgeColor = t.running ? "var(--accent)" : (t.returncode === 0 ? "var(--green)" : "var(--red)");
+        const stateLbl = t.running ? `En cours · ${t.elapsed_s}s` : `${t.status} · ${t.elapsed_s}s`;
+        return `
+          <div style="border:1px solid var(--border); border-radius:10px; padding:10px 12px; background:var(--bg-subtle);">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+              <div>
+                <strong style="font-family:ui-monospace,monospace;">${escapeHtml(t.id)}</strong>
+                <span style="margin-left:8px; font-size:0.78rem; font-weight:600; color:${badgeColor};">${escapeHtml(stateLbl)}</span>
+              </div>
+              <div style="display:flex; gap:6px;">
+                ${t.running
+                  ? `<button class="pill-btn" style="color:var(--red); border-color:var(--red); padding:3px 9px;" onclick="killBgTask('${t.id}')">⏹ Arrêter</button>`
+                  : `<button class="pill-btn" style="padding:3px 9px;" onclick="askAnalyzeTask('${t.id}')">🔍 Analyser</button>`
+                }
+              </div>
+            </div>
+            <div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:6px; word-break:break-all;"><code>${escapeHtml(t.command)}</code></div>
+            <pre style="margin:0; max-height:150px; overflow:auto; font-size:0.75rem; background:var(--code-bg); color:var(--code-text); padding:8px; border-radius:6px;">${escapeHtml(t.tail || "(en attente de sortie...)")}</pre>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function openTasksModal() {
+      document.getElementById("tasksModal").classList.add("open");
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "list_tasks" }));
+      if (tasksPollTimer) clearInterval(tasksPollTimer);
+      tasksPollTimer = setInterval(() => {
+        if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "list_tasks" }));
+      }, 2000);
+    }
+
+    function closeTasksModal() {
+      document.getElementById("tasksModal").classList.remove("open");
+      if (tasksPollTimer) { clearInterval(tasksPollTimer); tasksPollTimer = null; }
+    }
+
+    function killBgTask(id) {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "kill_task", id }));
+    }
+
+    function askAnalyzeTask(id) {
+      closeTasksModal();
+      promptInput.value = `Inspecte le résultat de la tâche ${id} avec manage_task et continue ou corrige s'il y a un problème.`;
+      sendMessage();
     }
 
     function reloadMcp() { ws.send(JSON.stringify({ type: "reload_mcp" })); }

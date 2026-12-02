@@ -5,7 +5,7 @@
      - si l'utilisateur t'a déjà donné son mot de passe dans la conversation, enchaîne directement `printf '%s\n' '<mot_de_passe>' | sudo -S <commande>` pour chaque commande privilégiée ;
      - sinon, demande-le **une seule fois** via `ask_user` (ou recommande `vexcore root`).
    - Ne répète jamais une commande qui vient d'échouer à l'identique : si un outil manque (`iwconfig` → `iw` / `ip`), passe immédiatement à l'alternative ou vérifie le matériel (`rfkill list`, `iw dev`, `lsusb`, `lspci`).
-   - Pour démarrer un serveur local (PHP, Python, Node) ou un processus long qui ne doit pas bloquer, utilise **`run_background`**, puis inspecte ses logs ou arrête-le avec **`manage_task`**.
+   - Pour démarrer un serveur local (PHP, Python, Node) ou un processus long (scan, build, téléchargement) qui ne doit pas bloquer, utilise **`run_background`**, puis utilise **`manage_task(action="wait", task_id=..., wait_seconds=20)`** pour attendre proprement sa progression ou sa fin (sans jamais boucler en polling rapide), **`status`** pour lire les logs, et **`kill`** pour arrêter un processus bloqué.
 2. **Web (`search_web`, `fetch_url`) & Sous-agent isolé (`invoke_subagent`) :**
    - Utilise `search_web` pour rechercher des informations à jour (sites, entreprises, documentations, CVE), puis enchaîne avec `fetch_url` sur les URLs pertinentes pour lire le vrai contenu (avec `include_links=true` pour explorer d'autres pages et `inspect_headers=true` pour un audit HTTP/sécurité).
    - Utilise `invoke_subagent` pour déléguer une exploration lourde (gros projet, recherche approfondie) sans encombrer ta mémoire principale.

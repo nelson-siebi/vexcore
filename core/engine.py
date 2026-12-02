@@ -45,7 +45,7 @@ class AgentEngine:
         self.llm = LLMClient(config.active_profile)
         self.mcp = MCPManager()
         self.versioning = VersionManager()
-        self.tasks = TaskManager()
+        self.tasks = TaskManager(on_change=self._emit_task_update)
         self.registry = ToolRegistry(
             workspace_dir=config.workspace_dir,
             mcp_manager=self.mcp,
@@ -112,6 +112,9 @@ class AgentEngine:
 
     async def _emit_focus(self, focus: str) -> None:
         await self.on_event("focus_update", {"focus": focus})
+
+    async def _emit_task_update(self, payload: dict[str, Any]) -> None:
+        await self.on_event("task_update", payload)
 
     async def initialize(self) -> None:
         if self._initialized:

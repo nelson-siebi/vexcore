@@ -413,6 +413,14 @@ def create_app(config: ConfigManager) -> FastAPI:
                         await send_json("assistant_text", {"text": "⏹ Tâche interrompue par l'utilisateur.", "is_final": True})
                         await send_json("status", {"state": "idle"})
 
+                elif mtype == "list_tasks":
+                    await send_json("task_update", {"event": "snapshot", "tasks": engine.tasks.serialize_all()})
+
+                elif mtype == "kill_task":
+                    tid = str(msg.get("id", "")).strip()
+                    if tid:
+                        await engine.tasks.kill(tid)
+
                 elif mtype == "clear":
                     current_session = None
                     engine.reset_session()
