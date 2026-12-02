@@ -130,19 +130,88 @@ def create_app(config: ConfigManager) -> FastAPI:
         except Exception as exc:
             return JSONResponse({"error": f"Impossible de charger les modèles : {exc}"}, status_code=400)
 
+    @app.get("/api/profiles/health")
+    async def api_profiles_health() -> JSONResponse:
+        profiles = config.data.get("profiles", {})
+
+        async def _probe(name: str, prof: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+            base_url = str(prof.get("base_url") or "").strip().rstrip("/")
+            api_key = str(prof.get("api_key") or "").strip()
+            model = str(prof.get("model") or "").strip()
+            if (
+                not base_url
+                or not model
+                or "VOTRE-TUNNEL" in base_url
+                or "VOTRE_CLE" in api_key
+                or base_url == "https://"
+            ):
+                return name, {"ok": False, "reason": "Non configuré"}
+
+            if "trycloudflare.com" in base_url and not base_url.endswith("/v1"):
+                base_url += "/v1"
+
+            headers = {}
+            if api_key and api_key != "none":
+                headers["Authorization"] = f"Bearer {api_key}"
+            try:
+                async with httpx.AsyncClient(timeout=3.5) as client:
+                    r = await asyncio.wait_for(
+                        client.get(f"{base_url}/models", headers=headers),
+                        timeout=4.0,
+                    )
+                    ok = r.status_code == 200
+                    return name, {"ok": ok, "status": r.status_code}
+            except Exception:
+                return name, {"ok": False, "reason": "Injoignable"}
+
+        results = await asyncio.gather(*[_probe(k, v) for k, v in profiles.items()])
+        status_map = dict(results)
+        operational = [k for k, v in status_map.items() if v.get("ok")]
+        return JSONResponse({"profiles": status_map, "operational": operational})
+
     @app.get("/api/skills")
     async def api_list_skills() -> JSONResponse:
         return JSONResponse({"skills": discover_skills()})
 
+    def _resolve_readable_file(path: str) -> Path | None:
+        raw = Path(path)
+        candidates = [raw] if raw.is_absolute() else [
+            (config.workspace_dir / raw).resolve(),
+            (ROOT_DIR / raw).resolve(),
+            (ROOT_DIR / ".vexcore" / "artifacts" / raw.name).resolve(),
+            (ROOT_DIR / ".vexcore" / "uploads" / raw.name).resolve(),
+        ]
+        for c in candidates:
+            if c.exists() and c.is_file():
+                return c
+        return None
+
     @app.get("/api/file")
     async def read_workspace_file(path: str) -> JSONResponse:
-        p = Path(path)
-        if not p.is_absolute():
-            p = (config.workspace_dir / p).resolve()
-        if not p.exists() or not p.is_file():
+        p = _resolve_readable_file(path)
+        if not p:
             return JSONResponse({"error": f"Fichier introuvable : {path}"}, status_code=404)
-        content = p.read_text(encoding="utf-8", errors="replace")
-        return JSONResponse({"path": str(p), "name": p.name, "content": content[:50000]})
+        ext = p.suffix.lower()
+        is_binary = ext in {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".docx", ".pptx", ".xlsx", ".zip"}
+        content = "" if is_binary else p.read_text(encoding="utf-8", errors="replace")[:80000]
+        return JSONResponse(
+            {
+                "path": str(p),
+                "name": p.name,
+                "ext": ext,
+                "size": p.stat().st_size,
+                "is_binary": is_binary,
+                "content": content,
+            }
+        )
+
+    @app.get("/api/file/raw")
+    async def read_workspace_file_raw(path: str) -> Any:
+        p = _resolve_readable_file(path)
+        if not p:
+            return JSONResponse({"error": f"Fichier introuvable : {path}"}, status_code=404)
+        mime = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
+        return FileResponse(p, media_type=mime, filename=p.name)
 
     @app.get("/api/fs/list")
     async def list_folders(path: str | None = None) -> JSONResponse:

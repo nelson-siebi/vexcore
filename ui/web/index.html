@@ -461,6 +461,53 @@
     }
 
     .msg.assistant {
+      position: relative;
+      padding-bottom: 24px;
+    }
+
+    .msg.user {
+      position: relative;
+    }
+
+    .msg-copy-btn {
+      position: absolute;
+      bottom: 4px;
+      right: 6px;
+      opacity: 0;
+      border: 1px solid var(--border);
+      background: var(--bg-canvas);
+      color: var(--text-muted);
+      border-radius: 6px;
+      padding: 2px 7px;
+      font-size: 0.7rem;
+      cursor: pointer;
+      transition: opacity 0.15s ease, color 0.15s ease;
+    }
+
+    .msg:hover .msg-copy-btn,
+    .msg-copy-btn:focus {
+      opacity: 1;
+    }
+
+    .msg-copy-btn:hover {
+      color: var(--text);
+      border-color: var(--accent);
+    }
+
+    .side-drawer-backdrop {
+      justify-content: flex-end !important;
+      align-items: stretch !important;
+      padding: 0 !important;
+    }
+
+    .side-drawer {
+      width: min(620px, 92vw) !important;
+      max-height: 100vh !important;
+      height: 100vh !important;
+      border-radius: 14px 0 0 14px !important;
+      display: flex;
+      flex-direction: column;
+    }
       align-self: flex-start;
       background: var(--bg-surface);
       border: 1px solid var(--border);
@@ -1482,7 +1529,11 @@
   <main>
     <header>
       <div class="header-left">
-        <span class="model-badge" id="headerModel">Chargement...</span>
+        <span class="model-badge" id="headerModel">🔄 Synchronisation...</span>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <button class="pill-btn" onclick="syncOperationalModels()" title="Vérifier les modèles IA opérationnels">↻ Sync modèles</button>
+        <button class="pill-btn" onclick="exportChatMarkdown()" title="Télécharger la discussion en Markdown (.md)">⬇ Export .md</button>
       </div>
     </header>
 
@@ -1582,14 +1633,18 @@
     </div>
   </div>
 
-  <!-- File Preview Modal -->
-  <div class="modal-backdrop" id="fileModal" onclick="if(event.target===this) closeFileModal()">
-    <div class="modal" style="width:720px; max-height:84vh;">
-      <div style="display:flex; justify-content:space-between; align-items:center;">
-        <h3 id="fileModalTitle">Fichier</h3>
-        <button class="pill-btn" onclick="closeFileModal()">Fermer</button>
+  <!-- Side File Preview Drawer -->
+  <div class="modal-backdrop side-drawer-backdrop" id="fileModal" onclick="if(event.target===this) closeFileModal()">
+    <div class="modal side-drawer">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding-bottom:10px; border-bottom:1px solid var(--border);">
+        <h3 id="fileModalTitle" style="font-size:0.95rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Fichier</h3>
+        <div style="display:flex; gap:6px; flex-shrink:0;">
+          <button class="pill-btn" id="fileModalCopyBtn" onclick="copyPreviewFile()">📋 Copier</button>
+          <a class="pill-btn" id="fileModalDownload" href="#" download style="text-decoration:none;">⬇ Télécharger</a>
+          <button class="pill-btn" onclick="closeFileModal()">✕</button>
+        </div>
       </div>
-      <pre id="fileModalBody" class="snap-diff" style="max-height:66vh; font-size:0.8rem;"></pre>
+      <div id="fileModalBody" style="flex:1; overflow:auto; margin-top:10px;"></div>
     </div>
   </div>
 
@@ -2015,6 +2070,7 @@
               appendMsg("assistant", payload.text, true);
             } else {
               st.msgEl.innerHTML = renderMarkdown(payload.text);
+              attachCopyButton(st.msgEl, payload.text);
             }
           }
           delete streams[payload.id];
@@ -2207,19 +2263,94 @@
       sendMessage();
     }
 
-    function renderConfig(cfg) {
-      currentConfig = cfg;
+    let operationalProfiles = null; // null = syncing, [] = none operational
+    let isSyncingModels = false;
+
+    function populateInlineModelSelect() {
       const inlineSel = document.getElementById("inlineProfileSelect");
-      profileSelect.innerHTML = "";
+      const headerEl = document.getElementById("headerModel");
+      if (!inlineSel || !currentConfig) return;
       inlineSel.innerHTML = "";
-      for (const [k, v] of Object.entries(cfg.profiles)) {
-        for (const sel of [profileSelect, inlineSel]) {
-          const opt = document.createElement("option");
-          opt.value = k;
-          opt.textContent = v.label || k;
-          if (k === cfg.active_profile) opt.selected = true;
-          sel.appendChild(opt);
+
+      if (isSyncingModels || operationalProfiles === null) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "🔄 Synchronisation des modèles...";
+        inlineSel.appendChild(opt);
+        if (headerEl) headerEl.textContent = "🔄 Synchronisation des modèles...";
+        return;
+      }
+
+      if (!operationalProfiles.length) {
+        const opt = document.createElement("option");
+        opt.value = "__open_settings__";
+        opt.textContent = "Aucun modèle opérationnel";
+        inlineSel.appendChild(opt);
+        if (headerEl) headerEl.textContent = "⚠ Aucun modèle opérationnel";
+        return;
+      }
+
+      for (const k of operationalProfiles) {
+        const v = currentConfig.profiles[k];
+        if (!v) continue;
+        const opt = document.createElement("option");
+        opt.value = k;
+        opt.textContent = v.label || k;
+        if (k === currentConfig.active_profile) opt.selected = true;
+        inlineSel.appendChild(opt);
+      }
+
+      const activeOk = operationalProfiles.includes(currentConfig.active_profile);
+      const shownKey = activeOk ? currentConfig.active_profile : operationalProfiles[0];
+      const active = currentConfig.profiles[shownKey];
+      if (headerEl) {
+        headerEl.textContent = active
+          ? `● ${active.label || shownKey} · ${active.model}`
+          : shownKey;
+      }
+    }
+
+    async function syncOperationalModels() {
+      if (isSyncingModels) return;
+      isSyncingModels = true;
+      populateInlineModelSelect();
+      try {
+        const res = await fetch("/api/profiles/health");
+        if (res.ok) {
+          const data = await res.json();
+          operationalProfiles = data.operational || [];
+          // If active profile is down but another is operational, keep UI honest
+          if (
+            currentConfig &&
+            operationalProfiles.length > 0 &&
+            !operationalProfiles.includes(currentConfig.active_profile)
+          ) {
+            const firstOk = operationalProfiles[0];
+            const sw = await fetch("/api/settings", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ active_profile: firstOk })
+            });
+            if (sw.ok) currentConfig = await sw.json();
+          }
         }
+      } catch (_) {
+        operationalProfiles = [];
+      } finally {
+        isSyncingModels = false;
+        populateInlineModelSelect();
+      }
+    }
+
+    function renderConfig(cfg) {
+      const firstLoad = !currentConfig;
+      currentConfig = cfg;
+      profileSelect.innerHTML = "";
+      for (const [k, v] of Object.entries(cfg.profiles)) {
+        const opt = document.createElement("option");
+        opt.value = k;
+        opt.textContent = v.label || k;
+        if (k === cfg.active_profile) opt.selected = true;
+        profileSelect.appendChild(opt);
       }
       modeSelect.value = cfg.approval_mode;
       const wsDisp = document.getElementById("workspaceDisplay");
@@ -2228,13 +2359,15 @@
         wsDisp.textContent = `📁 ${shortName}`;
         wsDisp.title = cfg.workspace_dir;
       }
-      const active = cfg.profiles[cfg.active_profile];
-      document.getElementById("headerModel").textContent = active
-        ? `${active.label || cfg.active_profile} · ${active.model}`
-        : cfg.active_profile;
+      populateInlineModelSelect();
+      if (firstLoad) syncOperationalModels();
     }
 
     document.getElementById("inlineProfileSelect").onchange = async (e) => {
+      if (!e.target.value || e.target.value === "__open_settings__") {
+        openSettings();
+        return;
+      }
       const res = await fetch("/api/settings", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ active_profile: e.target.value })
@@ -2287,14 +2420,54 @@
       renderSnapshots(data.snapshots || []);
     }
 
+    let lastPreviewContent = "";
+
     async function openFilePreview(path) {
       const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`);
       const data = await res.json();
       if (data.error) return alert(data.error);
-      document.getElementById("fileModalTitle").textContent = data.path;
-      document.getElementById("fileModalBody").textContent = data.content;
+
+      const rawUrl = `/api/file/raw?path=${encodeURIComponent(data.path)}`;
+      document.getElementById("fileModalTitle").textContent = data.name || data.path;
+      const dl = document.getElementById("fileModalDownload");
+      if (dl) { dl.href = rawUrl; dl.download = data.name || "fichier"; }
+
+      const body = document.getElementById("fileModalBody");
+      const copyBtn = document.getElementById("fileModalCopyBtn");
+      const ext = (data.ext || "").toLowerCase();
+      lastPreviewContent = data.content || "";
+
+      if ([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"].includes(ext)) {
+        if (copyBtn) copyBtn.style.display = "none";
+        body.innerHTML = `<div style="text-align:center; padding:12px;"><img src="${rawUrl}" style="max-width:100%; border-radius:8px; border:1px solid var(--border);" /></div>`;
+      } else if (ext === ".pdf") {
+        if (copyBtn) copyBtn.style.display = "none";
+        body.innerHTML = `<iframe src="${rawUrl}" style="width:100%; height:100%; min-height:78vh; border:1px solid var(--border); border-radius:8px; background:#fff;"></iframe>`;
+      } else if (ext === ".html" || ext === ".htm") {
+        if (copyBtn) copyBtn.style.display = "inline-flex";
+        body.innerHTML = `<iframe sandbox="allow-scripts" src="${rawUrl}" style="width:100%; height:100%; min-height:78vh; border:1px solid var(--border); border-radius:8px; background:#fff;"></iframe>`;
+      } else if (ext === ".md") {
+        if (copyBtn) copyBtn.style.display = "inline-flex";
+        body.innerHTML = `<div class="msg assistant" style="max-width:100%; padding:14px;">${renderMarkdown(data.content || "")}</div>`;
+      } else if (data.is_binary) {
+        if (copyBtn) copyBtn.style.display = "none";
+        const kb = Math.max(1, Math.round((data.size || 0) / 1024));
+        body.innerHTML = `<div style="padding:20px; text-align:center; color:var(--text-muted);">Aperçu direct non disponible pour ce fichier binaire (${kb} Ko).<br/><br/><a class="btn-primary" href="${rawUrl}" download style="display:inline-block; width:auto; text-decoration:none; padding:8px 16px;">⬇ Télécharger ${escapeHtml(data.name)}</a></div>`;
+      } else {
+        if (copyBtn) copyBtn.style.display = "inline-flex";
+        body.innerHTML = `<pre class="snap-diff" style="margin:0; font-size:0.8rem; white-space:pre-wrap;">${escapeHtml(data.content || "")}</pre>`;
+      }
+
       document.getElementById("fileModal").classList.add("open");
     }
+
+    function copyPreviewFile() {
+      if (!lastPreviewContent) return;
+      navigator.clipboard.writeText(lastPreviewContent);
+      const btn = document.getElementById("fileModalCopyBtn");
+      if (btn) { btn.textContent = "✓ Copié"; setTimeout(() => { btn.textContent = "📋 Copier"; }, 1400); }
+    }
+
     function closeFileModal() { document.getElementById("fileModal").classList.remove("open"); }
 
     function copyCode(btn) {
@@ -2786,10 +2959,47 @@
         }
         renderConfig(await res.json());
         closeSettings();
+        syncOperationalModels();
         if (!ws || ws.readyState !== WebSocket.OPEN) connectWS();
       } catch (err) {
         alert("Impossible de joindre le serveur VexCore : " + err.message);
       }
+    }
+
+    function attachCopyButton(div, rawText) {
+      if (!div || (!div.classList.contains("user") && !div.classList.contains("assistant"))) return;
+      div.dataset.rawText = rawText || "";
+      const old = div.querySelector(".msg-copy-btn");
+      if (old) old.remove();
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "msg-copy-btn";
+      btn.textContent = "📋 Copier";
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        navigator.clipboard.writeText(div.dataset.rawText || div.innerText);
+        btn.textContent = "✓ Copié";
+        setTimeout(() => { btn.textContent = "📋 Copier"; }, 1400);
+      };
+      div.appendChild(btn);
+    }
+
+    function exportChatMarkdown() {
+      const msgs = Array.from(chat.querySelectorAll(".msg.user, .msg.assistant"));
+      if (!msgs.length) return alert("Aucun message à exporter dans cette discussion.");
+      const lines = [`# Discussion VexCore — ${new Date().toLocaleString("fr-FR")}\n`];
+      for (const m of msgs) {
+        const who = m.classList.contains("user") ? "## 👤 Utilisateur" : "## ⚡ VexCore";
+        const body = (m.dataset.rawText || m.innerText.replace(/📋 Copier|✓ Copié/g, "")).trim();
+        lines.push(`${who}\n\n${body}\n`);
+      }
+      const blob = new Blob([lines.join("\n---\n\n")], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `vexcore-chat-${new Date().toISOString().slice(0, 10)}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
     }
 
     function appendMsg(cls, text, asMarkdown) {
@@ -2800,6 +3010,7 @@
       } else {
         div.textContent = text;
       }
+      attachCopyButton(div, text);
       chat.appendChild(div);
       if (cls === "assistant") pinTurnAtBottom();
       scrollBottom();
@@ -2807,10 +3018,11 @@
 
     function inlineMarkdown(str) {
       let s = str;
-      // Inline code & clickable file pills
+      // Inline code & clickable file pills (code, docs, PDF, HTML, images, CSV, logs)
       s = s.replace(/`([^`]+)`/g, (_, inner) => {
-        if (/^[\w./\\-]+\.(py|json|html|css|js|md|txt|yml|yaml|sh|ps1)$/i.test(inner)) {
-          const icon = inner.endsWith(".py") ? "🐍" : inner.endsWith(".json") ? "{}" : "📄";
+        if (/^[\w./\\:-]+\.(py|json|html|htm|css|js|ts|md|txt|yml|yaml|sh|ps1|pdf|csv|log|xml|sql|png|jpg|jpeg|webp|svg|docx|pptx|xlsx)$/i.test(inner)) {
+          const low = inner.toLowerCase();
+          const icon = low.endsWith(".py") ? "🐍" : low.endsWith(".pdf") ? "📕" : low.endsWith(".html") ? "🌐" : low.endsWith(".json") ? "{}" : (low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".svg")) ? "🖼" : "📄";
           return `<span class="file-pill" onclick="openFilePreview('${inner.replace(/\\/g, "\\\\")}')">${icon} ${inner}</span>`;
         }
         return `<code>${inner}</code>`;
