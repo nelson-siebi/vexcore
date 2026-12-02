@@ -28,7 +28,24 @@ def get_filesystem_tool_specs(
         if target.is_dir():
             return f"Erreur : '{target}' est un dossier. Utilise list_dir."
         try:
-            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+            if target.suffix.lower() == ".pdf":
+                try:
+                    from pypdf import PdfReader
+                except ImportError:
+                    return (
+                        "Erreur : le module 'pypdf' n'est pas installé pour lire les PDF. "
+                        "Installe-le avec `pip install pypdf`."
+                    )
+                reader = PdfReader(str(target))
+                page_texts: list[str] = []
+                for idx, page in enumerate(reader.pages, 1):
+                    txt = (page.extract_text() or "").strip()
+                    if txt:
+                        page_texts.append(f"--- Page {idx}/{len(reader.pages)} ---\n{txt}")
+                raw_text = "\n\n".join(page_texts) or "(PDF sans texte extractible — possiblement scanné en image)"
+                lines = raw_text.splitlines()
+            else:
+                lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
         except Exception as exc:
             return f"Erreur de lecture : {exc}"
         s = max(1, int(start_line))

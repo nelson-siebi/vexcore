@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import mimetypes
 import os
 import platform
+import re
 import string
+import uuid
 from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from core.config import ConfigManager, MCP_CONFIG_PATH
+from core.config import ConfigManager, MCP_CONFIG_PATH, ROOT_DIR
 from core.engine import AgentEngine
 from core.prompts import discover_skills
 from core.sessions import SessionManager
@@ -211,6 +215,58 @@ def create_app(config: ConfigManager) -> FastAPI:
         sm = SessionManager()
         sm.delete(session_id)
         return JSONResponse({"ok": True, "sessions": sm.list_sessions()})
+
+    @app.post("/api/upload")
+    async def api_upload_file(file: UploadFile = File(...)) -> JSONResponse:
+        raw_name = Path(file.filename or "fichier").name
+        safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", raw_name)[:80] or "fichier"
+        data = await file.read()
+        if len(data) > 20 * 1024 * 1024:
+            return JSONResponse({"error": "Fichier trop volumineux (max 20 Mo)."}, status_code=413)
+
+        uploads_dir = ROOT_DIR / ".vexcore" / "uploads"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        dest = uploads_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
+        dest.write_bytes(data)
+
+        ext = dest.suffix.lower()
+        is_image = ext in {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+        data_url = ""
+        excerpt = ""
+
+        if is_image:
+            mime = file.content_type or mimetypes.guess_type(str(dest))[0] or "image/png"
+            data_url = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+        elif ext == ".pdf":
+            try:
+                from pypdf import PdfReader
+                reader = PdfReader(str(dest))
+                parts: list[str] = []
+                for idx, page in enumerate(reader.pages[:25], 1):
+                    txt = (page.extract_text() or "").strip()
+                    if txt:
+                        parts.append(f"[Page {idx}/{len(reader.pages)}]\n{txt}")
+                excerpt = "\n\n".join(parts)[:6000]
+            except Exception as exc:
+                excerpt = f"(Extraction PDF indisponible : {exc})"
+        elif ext in {
+            ".txt", ".md", ".json", ".csv", ".log", ".xml", ".yml", ".yaml",
+            ".py", ".js", ".ts", ".tsx", ".jsx", ".html", ".css", ".php",
+            ".sql", ".sh", ".ps1", ".env", ".ini", ".toml", ".c", ".cpp",
+            ".h", ".go", ".rs", ".java", ".rb", ".conf",
+        }:
+            excerpt = data.decode("utf-8", errors="replace")[:6000]
+
+        return JSONResponse(
+            {
+                "name": raw_name,
+                "path": str(dest),
+                "size": len(data),
+                "is_image": is_image,
+                "data_url": data_url,
+                "excerpt": excerpt,
+            }
+        )
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:

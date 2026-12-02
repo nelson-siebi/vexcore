@@ -1525,14 +1525,12 @@
           placeholder="Demande à VexCore d'analyser, tester, coder ou configurer..."></textarea>
         <div class="composer-toolbar">
           <div class="toolbar-left">
-            <label class="pill-btn" title="Joindre une image">
+            <label class="pill-btn" title="Joindre un fichier (Image, PDF, code, logs, JSON, CSV...)">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="3" y="3" width="18" height="18" rx="2" />
-                <circle cx="8.5" cy="8.5" r="1.5" />
-                <path d="m21 15-5-5L5 21" />
+                <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
               </svg>
-              Image
-              <input type="file" id="imageInput" accept="image/*" multiple style="display:none" />
+              Fichier / PDF
+              <input type="file" id="imageInput" multiple style="display:none" />
             </label>
             <select id="inlineProfileSelect" class="inline-model-select" title="Changer rapidement de modèle"></select>
             <button class="pill-btn" onclick="openHistory()" title="Voir les versions sauvegardées">🕒 Versions</button>
@@ -1718,6 +1716,7 @@
     const connPill = document.getElementById("connPill");
 
     let attachedImages = [];
+    let attachedFiles = [];
     let currentConfig = null;
     const streams = {};
     let activePlanEl = null;
@@ -2361,19 +2360,66 @@
       renderConfig(await res.json());
     };
 
-    imageInput.onchange = () => {
-      for (const file of imageInput.files) {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          attachedImages.push(e.target.result);
-          const img = document.createElement("img");
-          img.src = e.target.result;
-          imagePreview.appendChild(img);
-        };
-        reader.readAsDataURL(file);
+    function renderAttachments() {
+      imagePreview.innerHTML = "";
+      attachedImages.forEach((src, i) => {
+        const wrap = document.createElement("div");
+        wrap.style.cssText = "position:relative;display:inline-flex;align-items:center;";
+        wrap.innerHTML = `<img src="${src}" /><button type="button" onclick="attachedImages.splice(${i},1);renderAttachments();" style="position:absolute;top:-5px;right:-5px;width:18px;height:18px;border-radius:50%;border:none;background:var(--red);color:#fff;font-size:11px;cursor:pointer;line-height:1;">×</button>`;
+        imagePreview.appendChild(wrap);
+      });
+      attachedFiles.forEach((f, i) => {
+        const kb = Math.max(1, Math.round((f.size || 0) / 1024));
+        const icon = f.name.toLowerCase().endsWith(".pdf") ? "📕" : "📄";
+        const chip = document.createElement("span");
+        chip.className = "file-pill";
+        chip.style.cssText = "display:inline-flex;align-items:center;gap:6px;padding:4px 9px;font-size:0.78rem;";
+        chip.innerHTML = `${icon} ${escapeHtml(f.name)} <span style="opacity:0.65;">(${kb} Ko)</span> <button type="button" onclick="attachedFiles.splice(${i},1);renderAttachments();" style="border:none;background:transparent;color:var(--red);font-weight:700;cursor:pointer;padding:0 2px;">×</button>`;
+        imagePreview.appendChild(chip);
+      });
+    }
+
+    async function handleFilesUpload(fileList) {
+      if (!fileList || !fileList.length) return;
+      statusText.textContent = "Téléversement du fichier...";
+      for (const file of fileList) {
+        const fd = new FormData();
+        fd.append("file", file);
+        try {
+          const res = await fetch("/api/upload", { method: "POST", body: fd });
+          const data = await res.json();
+          if (!res.ok || data.error) {
+            alert(data.error || "Erreur d'envoi du fichier.");
+            continue;
+          }
+          if (data.is_image && data.data_url) {
+            attachedImages.push(data.data_url);
+          } else {
+            attachedFiles.push(data);
+          }
+        } catch (err) {
+          alert("Erreur upload : " + err.message);
+        }
       }
+      renderAttachments();
+      if (!isBusy) statusText.textContent = "Prêt";
+    }
+
+    imageInput.onchange = async () => {
+      await handleFilesUpload(imageInput.files);
       imageInput.value = "";
     };
+
+    const composerBox = document.querySelector(".composer-box");
+    if (composerBox) {
+      composerBox.addEventListener("dragover", (e) => { e.preventDefault(); composerBox.style.borderColor = "var(--accent)"; });
+      composerBox.addEventListener("dragleave", () => { composerBox.style.borderColor = ""; });
+      composerBox.addEventListener("drop", async (e) => {
+        e.preventDefault();
+        composerBox.style.borderColor = "";
+        if (e.dataTransfer?.files?.length) await handleFilesUpload(e.dataTransfer.files);
+      });
+    }
 
     promptInput.addEventListener("input", () => {
       promptInput.style.height = "auto";
@@ -2456,14 +2502,29 @@
     function sendMessage() {
       if (!isReady || isBusy) return;
       const text = promptInput.value.trim();
-      if (!text && attachedImages.length === 0) return;
+      if (!text && attachedImages.length === 0 && attachedFiles.length === 0) return;
       autoFollowScroll = true;
       showChatView();
-      appendMsg("user", text || "[Image envoyée]", false);
-      ws.send(JSON.stringify({ type: "chat", text, images: attachedImages }));
+
+      const fileLabels = attachedFiles.map(f => `📎 ${f.name}`);
+      if (attachedImages.length) fileLabels.push(`🖼 ${attachedImages.length} image(s)`);
+      const visibleMsg = [text, fileLabels.length ? fileLabels.join(" · ") : ""].filter(Boolean).join("\n");
+      appendMsg("user", visibleMsg, false);
+
+      let fullPrompt = text || "Analyse le(s) fichier(s) joint(s).";
+      if (attachedFiles.length > 0) {
+        const blocks = attachedFiles.map(f => {
+          const head = `[Fichier joint : ${f.name} | Chemin local : ${f.path} | Taille : ${f.size} octets]`;
+          return f.excerpt ? `${head}\n---\n${f.excerpt}\n---` : `${head}\n(Utilise read_file ou run_command pour inspecter ce fichier.)`;
+        });
+        fullPrompt = `${fullPrompt}\n\n${blocks.join("\n\n")}`;
+      }
+
+      ws.send(JSON.stringify({ type: "chat", text: fullPrompt, images: attachedImages }));
       promptInput.value = "";
       promptInput.style.height = "auto";
       attachedImages = [];
+      attachedFiles = [];
       imagePreview.innerHTML = "";
     }
 
