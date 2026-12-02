@@ -60,6 +60,7 @@ def build_system_prompt(
     extensions: Iterable[str] = (),
     tools_catalog: Iterable[tuple[str, str]] = (),
     fallback_tool_instructions: bool = False,
+    approval_mode: str = "smart",
 ) -> str:
     ensure_vexcore_dirs()
     os_name = platform.system()
@@ -84,6 +85,12 @@ def build_system_prompt(
     # 3. Compact 1-line tool names (full schemas are sent via API `tools`; MCP is discovered on demand via mcp_list!)
     tool_names_line = ", ".join(name for name, _ in tools_catalog) or "standards"
 
+    mode_note = (
+        "- Mode d'exécution : **AUTOMATIQUE (`auto`)** — L'utilisateur a explicitement autorisé l'exécution directe de toutes les commandes, audits et actions demandées. **N'appelle JAMAIS `ask_user` ni `ask_choices` pour demander une confirmation ou autorisation**, et ne demande rien en texte : exécute directement de bout en bout (ne sollicite l'utilisateur qu'en cas de mot de passe privé manquant, 2FA ou CAPTCHA)."
+        if approval_mode == "auto"
+        else f"- Mode d'exécution : `{approval_mode}` (les validations d'outils sont gérées automatiquement par VexCore)."
+    )
+
     sections = [
         base_prompts,
         f"""## Environnement actuel
@@ -92,7 +99,8 @@ def build_system_prompt(
 - Scratch : {SCRATCH_DIR} | Artifacts : {ARTIFACTS_DIR}
 - Config MCP : {MCP_CONFIG_PATH}
 - Extensions : {ext_list}
-- Outils : {tool_names_line}""",
+- Outils : {tool_names_line}
+{mode_note}""",
         f"## Skills (lis `SKILL.md` avec `read_file` si pertinent)\n{skills_block}",
     ]
 

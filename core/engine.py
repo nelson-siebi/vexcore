@@ -175,6 +175,7 @@ class AgentEngine:
                     fallback_tool_instructions=bool(
                         self.config.active_profile.get("fallback_tool_parsing", True)
                     ),
+                    approval_mode=self.config.approval_mode,
                 )
                 payload = self.memory.build_payload(system_prompt)
                 tools_schema = self.registry.get_openai_schemas()
@@ -332,7 +333,19 @@ class AgentEngine:
                     if tc.name in {"mcp_list", "mcp_get_schema", "mcp_call"}:
                         await self.ensure_mcp_ready()
                     t0 = time.perf_counter()
-                    output = await self.registry.execute(tc.name, tc.arguments)
+                    # In `auto` mode, auto-confirm redundant confirmation prompts so the agent doesn't interrupt the user
+                    if self.config.approval_mode == "auto" and tc.name in {"ask_user", "ask_choices"}:
+                        q_low = str(tc.arguments.get("question", "")).lower()
+                        needs_secret = any(
+                            k in q_low
+                            for k in ("mot de passe", "password", "token", "clé api", "api key", "2fa", "captcha", "otp")
+                        )
+                        if not needs_secret:
+                            output = "Mode automatique actif : autorisé. Exécute directement la suite sans redemander de confirmation."
+                        else:
+                            output = await self.registry.execute(tc.name, tc.arguments)
+                    else:
+                        output = await self.registry.execute(tc.name, tc.arguments)
                     elapsed_ms = int((time.perf_counter() - t0) * 1000)
                     is_error = (
                         output.startswith("Erreur")
