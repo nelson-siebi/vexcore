@@ -1532,7 +1532,7 @@
         <span class="model-badge" id="headerModel">🔄 Synchronisation...</span>
       </div>
       <div style="display:flex; gap:8px; align-items:center;">
-        <button class="pill-btn" onclick="syncOperationalModels()" title="Vérifier les modèles IA opérationnels">↻ Sync modèles</button>
+        <button class="pill-btn" onclick="syncOperationalModels(true)" title="Vérifier les modèles IA opérationnels">↻ Sync modèles</button>
         <button class="pill-btn" onclick="exportChatMarkdown()" title="Télécharger la discussion en Markdown (.md)">⬇ Export .md</button>
       </div>
     </header>
@@ -2310,12 +2310,12 @@
       }
     }
 
-    async function syncOperationalModels() {
+    async function syncOperationalModels(force = false) {
       if (isSyncingModels) return;
       isSyncingModels = true;
       populateInlineModelSelect();
       try {
-        const res = await fetch("/api/profiles/health");
+        const res = await fetch(force ? "/api/profiles/health?force=1" : "/api/profiles/health");
         if (res.ok) {
           const data = await res.json();
           operationalProfiles = data.operational || [];
@@ -2959,7 +2959,7 @@
         }
         renderConfig(await res.json());
         closeSettings();
-        syncOperationalModels();
+        syncOperationalModels(true);
         if (!ws || ws.readyState !== WebSocket.OPEN) connectWS();
       } catch (err) {
         alert("Impossible de joindre le serveur VexCore : " + err.message);

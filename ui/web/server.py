@@ -49,6 +49,7 @@ class SettingsUpdateRequest(BaseModel):
 
 def create_app(config: ConfigManager) -> FastAPI:
     app = FastAPI(title="VexCore Web UI")
+    health_cache: dict[str, Any] = {"ts": 0.0, "data": None}
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> str:
@@ -91,6 +92,8 @@ def create_app(config: ConfigManager) -> FastAPI:
         )
         if req.activate:
             config.set_active_profile(req.name)
+        health_cache["ts"] = 0.0
+        health_cache["data"] = None
         return JSONResponse(config.public_summary())
 
     @app.get("/api/mcp")
@@ -131,7 +134,11 @@ def create_app(config: ConfigManager) -> FastAPI:
             return JSONResponse({"error": f"Impossible de charger les modèles : {exc}"}, status_code=400)
 
     @app.get("/api/profiles/health")
-    async def api_profiles_health() -> JSONResponse:
+    async def api_profiles_health(force: bool = False) -> JSONResponse:
+        now = asyncio.get_running_loop().time()
+        if not force and health_cache["data"] is not None and (now - health_cache["ts"]) < 180.0:
+            return JSONResponse(health_cache["data"])
+
         profiles = config.data.get("profiles", {})
 
         async def _probe(name: str, prof: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -167,7 +174,10 @@ def create_app(config: ConfigManager) -> FastAPI:
         results = await asyncio.gather(*[_probe(k, v) for k, v in profiles.items()])
         status_map = dict(results)
         operational = [k for k, v in status_map.items() if v.get("ok")]
-        return JSONResponse({"profiles": status_map, "operational": operational})
+        payload = {"profiles": status_map, "operational": operational}
+        health_cache["ts"] = now
+        health_cache["data"] = payload
+        return JSONResponse(payload)
 
     @app.get("/api/skills")
     async def api_list_skills() -> JSONResponse:
