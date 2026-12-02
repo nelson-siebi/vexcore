@@ -1678,9 +1678,16 @@
         <!-- Tab 3: MCP & Tools -->
         <div class="stab-panel" id="stab-mcp">
           <div style="display:flex; justify-content:space-between; align-items:center;">
-            <span class="section-label">Configuration <code>mcp_servers.json</code></span>
+            <span class="section-label">Ajout rapide MCP (1 clic)</span>
             <button class="pill-btn" onclick="reloadMcp()">↻ Recharger MCP</button>
           </div>
+          <div class="preset-bar">
+            <button type="button" class="preset-btn" onclick="addMcpPreset('playwright')">🌐 + Playwright (Navigateur)</button>
+            <button type="button" class="preset-btn" onclick="addMcpPreset('github')">🐙 + GitHub</button>
+            <button type="button" class="preset-btn" onclick="addMcpPreset('memory')">🧠 + Mémoire Graphe</button>
+            <button type="button" class="preset-btn" onclick="addMcpPreset('thinking')">🧩 + Sequential Thinking</button>
+          </div>
+          <span class="section-label">Configuration <code>mcp_servers.json</code></span>
           <textarea id="mcpJsonEditor" rows="8" style="width:100%; font-family:ui-monospace,monospace; font-size:0.8rem; background:var(--code-bg); color:var(--code-text); border:1px solid var(--border); border-radius:8px; padding:10px;"></textarea>
           <button class="btn-primary" style="width:auto; align-self:flex-start; padding:8px 16px;" onclick="saveMcpConfig()">Enregistrer & Recharger MCP</button>
           <div class="field-group" style="margin-top:6px;">
@@ -2543,6 +2550,33 @@
       const res = await fetch("/api/mcp");
       const data = await res.json();
       document.getElementById("mcpJsonEditor").value = JSON.stringify(data, null, 2);
+    }
+
+    async function addMcpPreset(key) {
+      const presets = {
+        playwright: { command: "npx", args: ["-y", "@playwright/mcp@latest"] },
+        github: { command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], env: { GITHUB_PERSONAL_ACCESS_TOKEN: "" } },
+        memory: { command: "npx", args: ["-y", "@modelcontextprotocol/server-memory"] },
+        thinking: { command: "npx", args: ["-y", "@modelcontextprotocol/server-sequential-thinking"] },
+      };
+      const tpl = presets[key];
+      if (!tpl) return;
+      const entry = JSON.parse(JSON.stringify(tpl));
+      if (key === "github") {
+        const tok = prompt("Colle ton GitHub Personal Access Token (ghp_...) :");
+        if (!tok) return;
+        entry.env.GITHUB_PERSONAL_ACCESS_TOKEN = tok.trim();
+      }
+      try {
+        const ed = document.getElementById("mcpJsonEditor");
+        const cur = ed.value.trim() ? JSON.parse(ed.value) : { mcpServers: {} };
+        cur.mcpServers = cur.mcpServers || {};
+        cur.mcpServers[key] = entry;
+        ed.value = JSON.stringify(cur, null, 2);
+        await saveMcpConfig();
+      } catch (e) {
+        alert("Erreur ajout MCP : " + e.message);
+      }
     }
 
     async function saveMcpConfig() {

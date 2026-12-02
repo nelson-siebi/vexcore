@@ -41,6 +41,13 @@ class LLMResponse:
 _TOOL_CALL_TAG_RE = re.compile(
     r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL | re.IGNORECASE
 )
+_XML_TOOL_CALL_RE = re.compile(
+    r"<tool_call>\s*<function=([a-zA-Z0-9_.-]+)>(.*?)</function>\s*</tool_call>",
+    re.DOTALL | re.IGNORECASE,
+)
+_XML_PARAM_RE = re.compile(
+    r"<parameter=([a-zA-Z0-9_.-]+)>(.*?)</parameter>", re.DOTALL | re.IGNORECASE
+)
 _THINK_TAG_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
 
 
@@ -227,14 +234,28 @@ class LLMClient:
         )
 
     @staticmethod
+    def _coerce_xml_value(raw: str) -> Any:
+        val = raw.strip()
+        if val.lower() == "true":
+            return True
+        if val.lower() == "false":
+            return False
+        if re.fullmatch(r"-?\d+", val):
+            return int(val)
+        if (val.startswith("{") and val.endswith("}")) or (val.startswith("[") and val.endswith("]")):
+            try:
+                return json.loads(val)
+            except Exception:
+                pass
+        return val
+
+    @staticmethod
     def _extract_fallback_tool_calls(text: str) -> tuple[str, list[ToolCall]]:
         calls: list[ToolCall] = []
-        matches = list(_TOOL_CALL_TAG_RE.finditer(text))
-        if not matches:
-            return text, calls
-
         cleaned = text
-        for m in matches:
+
+        # 1. JSON format: <tool_call>{"name": "...", "arguments": {...}}</tool_call>
+        for m in _TOOL_CALL_TAG_RE.finditer(text):
             raw_json = m.group(1)
             try:
                 data = json.loads(raw_json)
@@ -253,5 +274,22 @@ class LLMClient:
                     cleaned = cleaned.replace(m.group(0), "")
             except Exception:
                 continue
+
+        # 2. Qwen3 XML format: <tool_call><function=name><parameter=k>v</parameter></function></tool_call>
+        for m in _XML_TOOL_CALL_RE.finditer(cleaned):
+            fn_name = m.group(1).strip()
+            body = m.group(2)
+            args: dict[str, Any] = {}
+            for pm in _XML_PARAM_RE.finditer(body):
+                args[pm.group(1).strip()] = LLMClient._coerce_xml_value(pm.group(2))
+            if fn_name:
+                calls.append(
+                    ToolCall(
+                        id=f"call_{uuid.uuid4().hex[:8]}",
+                        name=fn_name,
+                        arguments=args,
+                    )
+                )
+                cleaned = cleaned.replace(m.group(0), "")
 
         return cleaned.strip(), calls

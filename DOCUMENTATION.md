@@ -153,8 +153,9 @@ Sur **Kali Linux**, VexCore détecte automatiquement `/bin/bash` et peut piloter
 ### Modifier le comportement (`prompts/` & `rules/`)
 Édite directement les fichiers Markdown dans `prompts/` (`01_identity.md` à `04_tools_and_mcp.md`) et `rules/security.md` — ils sont rechargés dynamiquement à chaque tour, sans redémarrer VexCore.
 
-### Ajouter un Skill (`skills/<nom>/SKILL.md`)
-Crée un dossier `skills/mon-skill/SKILL.md` avec un en-tête YAML :
+### Ajouter un Skill (`skills/<nom>/SKILL.md`) & Mémoire projet (`VEXCORE.md`)
+VexCore embarque **6 Skills natifs** (`web-security-audit`, `api-pentest`, `sast-code-review`, `ctf-recon`, `system-diagnostic`, `mcp-configuration`). Tu peux aussi déposer un fichier **`VEXCORE.md`** à la racine de ton workspace pour injecter automatiquement le contexte permanent de ton projet.
+Pour ajouter un nouveau Skill, crée un dossier `skills/mon-skill/SKILL.md` avec un en-tête YAML :
 ```markdown
 ---
 name: mon-skill

@@ -14,7 +14,8 @@
 ## Architecture Modulaire
 - **`prompts/`** — Prompts système en Markdown assemblés automatiquement (`01_identity.md`, `02_methodology.md`, `03_formatting.md`, `04_tools_and_mcp.md`).
 - **`rules/`** — Règles persistantes de sécurité et de comportement.
-- **`skills/`** — Compétences expertes chargées à la demande (`SKILL.md`).
+- **`skills/`** — 6 compétences expertes chargées à la demande (`web-security-audit`, `api-pentest`, `sast-code-review`, `ctf-recon`, `system-diagnostic`, `mcp-configuration`).
+- **`VEXCORE.md`** — Mémoire persistante optionnelle à la racine de n'importe quel workspace (comme `CLAUDE.md`) pour retenir stack, cibles et conventions du projet.
 - **`extensions/`** — Extensions Python auto-découvertes au démarrage (`register_tools(registry)`).
 - **Lazy MCP asynchrone (`mcp_servers.json`)** — Les serveurs MCP démarrent en arrière-plan (`<0,1 s` au lancement) avec découverte à la demande (`mcp_list` → `mcp_get_schema` → `mcp_call`) et zéro surcharge de tokens au repos.
 - **Web & Audit intégrés (`tools/web.py`)** — Recherche multi-moteurs sans clé API (`search_web` + sonde de domaine) et `fetch_url` avec extraction texte, design (`mode="design"` : CSS, polices, couleurs, structure), source brute (`mode="raw"`), liens et en-têtes HTTP de sécurité (`inspect_headers=true`).

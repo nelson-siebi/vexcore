@@ -99,6 +99,15 @@ def build_system_prompt(
     if rules_text:
         sections.append(rules_text)
 
+    # 4. Persistent per-project memory (VEXCORE.md in active workspace, like CLAUDE.md)
+    project_mem = workspace_dir / "VEXCORE.md"
+    if project_mem.exists() and project_mem.is_file():
+        mem_text = project_mem.read_text(encoding="utf-8", errors="replace").strip()
+        if mem_text:
+            if len(mem_text) > 3000:
+                mem_text = mem_text[:3000] + "\n...[VEXCORE.md tronqué]"
+            sections.append(f"## Mémoire du projet (`VEXCORE.md`)\n{mem_text}")
+
     if fallback_tool_instructions:
         sections.append(
             """## Format de secours d'appel d'outils (si nécessaire)
