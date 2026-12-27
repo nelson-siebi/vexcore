@@ -1,1 +1,1 @@
-"""Aegis Agent core package."""
+"""VexCore core package."""

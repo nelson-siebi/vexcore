@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -10,19 +12,41 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT_DIR / "config.json"
 MCP_CONFIG_PATH = ROOT_DIR / "mcp_servers.json"
 
+_ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def expand_env_str(value: Any) -> Any:
+    """Expands ${ENV_VAR} placeholders at runtime without mutating stored config files."""
+    if not isinstance(value, str) or "${" not in value:
+        return value
+    return _ENV_VAR_RE.sub(lambda m: os.environ.get(m.group(1), m.group(0)), value)
+
+
+def resolve_profile_dict(profile: dict[str, Any]) -> dict[str, Any]:
+    """Returns a copy of a profile dict with ${ENV_VAR} expanded in api_key and base_url."""
+    resolved = dict(profile)
+    for k in ("api_key", "base_url"):
+        if k in resolved:
+            resolved[k] = expand_env_str(resolved[k])
+    return resolved
+
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "active_profile": "colab",
+    "fallback_profiles": [],
     "approval_mode": "smart",  # smart | ask_all | auto
     "max_iterations": 25,
     "workspace_dir": ".",
     "web": {"host": "127.0.0.1", "port": 8000},
+    "permissions": {"allow": [], "ask": [], "deny": []},
+    "hooks": {},
     "profiles": {
         "colab": {
             "label": "Google Colab (vLLM / Ollama)",
             "base_url": "http://localhost:11434/v1",
             "api_key": "colab-token",
             "model": "qwen2.5-coder:14b",
+            "context_window": 16384,
             "temperature": 0.2,
             "supports_vision": False,
             "fallback_tool_parsing": True,
@@ -56,6 +80,12 @@ class ConfigManager:
     def active_profile_name(self) -> str:
         return self.data.get("active_profile", "colab")
 
+    def get_resolved_profile(self, name: str) -> dict[str, Any]:
+        profiles = self.data.get("profiles", {})
+        if name not in profiles:
+            raise KeyError(f"Profil inconnu : {name}")
+        return resolve_profile_dict(profiles[name])
+
     @property
     def active_profile(self) -> dict[str, Any]:
         profiles = self.data.get("profiles", {})
@@ -63,7 +93,19 @@ class ConfigManager:
         if name not in profiles:
             name = next(iter(profiles))
             self.data["active_profile"] = name
-        return profiles[name]
+        return resolve_profile_dict(profiles[name])
+
+    @property
+    def fallback_profiles(self) -> list[str]:
+        raw = self.data.get("fallback_profiles", [])
+        if not isinstance(raw, list):
+            return []
+        profiles = self.data.get("profiles", {})
+        return [
+            str(p)
+            for p in raw
+            if isinstance(p, str) and p in profiles and p != self.active_profile_name
+        ]
 
     @property
     def approval_mode(self) -> str:
@@ -126,14 +168,20 @@ class ConfigManager:
         """Returns config safe for UI display (never exposes raw API keys)."""
         profiles_safe: dict[str, Any] = {}
         for k, v in self.data.get("profiles", {}).items():
-            key = str(v.get("api_key", ""))
-            masked = key if len(key) <= 8 else f"{key[:4]}...{key[-4:]}"
+            resolved = resolve_profile_dict(v)
+            key = str(resolved.get("api_key", ""))
+            raw_key = str(v.get("api_key", ""))
+            if raw_key.startswith("${") and raw_key.endswith("}"):
+                masked = raw_key
+            else:
+                masked = key if len(key) <= 8 else f"{key[:4]}...{key[-4:]}"
             safe_entry = {pk: pv for pk, pv in v.items() if pk != "api_key"}
             safe_entry["api_key_masked"] = masked
-            safe_entry["has_api_key"] = bool(key and key != "none" and "VOTRE_CLE" not in key)
+            safe_entry["has_api_key"] = bool(key and key != "none" and "VOTRE_CLE" not in key and not key.startswith("${"))
             profiles_safe[k] = safe_entry
         return {
             "active_profile": self.active_profile_name,
+            "fallback_profiles": self.fallback_profiles,
             "approval_mode": self.approval_mode,
             "max_iterations": self.max_iterations,
             "workspace_dir": str(self.workspace_dir),

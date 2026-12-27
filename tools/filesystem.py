@@ -120,6 +120,39 @@ def get_filesystem_tool_specs(
             f"+{snap['added']}/-{snap['removed']} lignes, version: {snap['id']})."
         )
 
+    async def multi_edit(path: str, edits: list[dict[str, Any]]) -> str:
+        file_path = _resolve(path, workspace_dir)
+        if not file_path.exists():
+            return f"Erreur : le fichier '{file_path}' n'existe pas."
+        if not edits or not isinstance(edits, list):
+            return "Erreur : `edits` doit être une liste non vide de {target, replacement}."
+
+        old_text = file_path.read_text(encoding="utf-8", errors="replace")
+        # Atomic validation pass: apply sequentially on an in-memory buffer before writing
+        buf = old_text
+        for idx, item in enumerate(edits, 1):
+            if not isinstance(item, dict) or not item.get("target"):
+                return f"Erreur : édition #{idx} invalide (champ 'target' requis)."
+            tgt = str(item["target"])
+            rep = str(item.get("replacement", ""))
+            allow_m = bool(item.get("allow_multiple", False))
+            cnt = buf.count(tgt)
+            if cnt == 0:
+                return f"Erreur (aucune modification écrite) : cible #{idx} introuvable dans '{file_path.name}'."
+            if cnt > 1 and not allow_m:
+                return (
+                    f"Erreur (aucune modification écrite) : cible #{idx} apparaît {cnt} fois dans '{file_path.name}'. "
+                    "Ajoute plus de contexte ou passe `allow_multiple: true`."
+                )
+            buf = buf.replace(tgt, rep)
+
+        file_path.write_text(buf, encoding="utf-8")
+        snap = vm.record_change(file_path, "multi_edit", old_text, buf)
+        return (
+            f"Fichier modifié (multi_edit atomique) : {file_path} ({len(edits)} bloc(s), "
+            f"+{snap['added']}/-{snap['removed']} lignes, version: {snap['id']})."
+        )
+
     async def list_dir(path: str = ".") -> str:
         target = _resolve(path, workspace_dir)
         if not target.exists():
@@ -208,6 +241,35 @@ def get_filesystem_tool_specs(
                 "required": ["path", "target", "replacement"],
             },
             "handler": edit_file,
+            "risk": "medium",
+        },
+        {
+            "name": "multi_edit",
+            "description": (
+                "Applique atomiquement plusieurs remplacements exacts dans un même fichier en 1 seul appel "
+                "(si un bloc échoue, aucune modification n'est écrite ; 1 seul snapshot de version créé)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Chemin du fichier."},
+                    "edits": {
+                        "type": "array",
+                        "description": "Liste ordonnée d'éditions {target, replacement, allow_multiple?}.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "target": {"type": "string", "description": "Bloc exact existant."},
+                                "replacement": {"type": "string", "description": "Nouveau texte."},
+                                "allow_multiple": {"type": "boolean", "description": "Optionnel (false par défaut)."},
+                            },
+                            "required": ["target", "replacement"],
+                        },
+                    },
+                },
+                "required": ["path", "edits"],
+            },
+            "handler": multi_edit,
             "risk": "medium",
         },
         {

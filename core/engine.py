@@ -40,6 +40,7 @@ _PARALLEL_SAFE_TOOLS = frozenset(
         "mcp_list",
         "mcp_get_schema",
         "scan_secrets",
+        "scan_dependencies",
         "parse_security_output",
     }
 )
@@ -581,6 +582,31 @@ class AgentEngine:
                         ):
                             continue
                         break
+
+                if response is None and self.config.fallback_profiles:
+                    for fb_name in self.config.fallback_profiles:
+                        try:
+                            fb_prof = self.config.get_resolved_profile(fb_name)
+                            await self.on_event(
+                                "focus_update",
+                                {"focus": f"Bascule automatique vers le profil de secours '{fb_name}'..."},
+                            )
+                            fb_client = LLMClient(fb_prof)
+                            fb_payload = self.memory.build_payload(
+                                system_prompt, max_history_chars=self.config.active_context_chars
+                            )
+                            response = await fb_client.chat_stream(
+                                fb_payload,
+                                tools=tools_schema,
+                                on_text_delta=_on_text,
+                                on_reasoning_delta=_on_reasoning,
+                            )
+                            # Keep the working fallback active for subsequent steps in this turn
+                            self.llm = fb_client
+                            break
+                        except Exception as fb_exc:
+                            last_exc = fb_exc
+                            continue
 
                 if response is None:
                     await self.on_event("stream_end", {"id": stream_id, "text": "", "reasoning": ""})

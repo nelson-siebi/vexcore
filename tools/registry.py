@@ -71,7 +71,7 @@ class ToolRegistry:
             self.register(spec)
         for spec in get_search_tool_specs(self.workspace_dir):
             self.register(spec)
-        for spec in get_web_tool_specs():
+        for spec in get_web_tool_specs(self.scope_manager):
             self.register(spec)
         for spec in get_cyber_tool_specs(
             self.workspace_dir, self.scope_manager, self.findings_manager

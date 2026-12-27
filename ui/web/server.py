@@ -440,6 +440,93 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
         sm.delete(session_id)
         return JSONResponse({"ok": True, "sessions": sm.list_sessions()})
 
+    @app.get("/api/cyber/scope")
+    async def api_get_scope() -> JSONResponse:
+        from core.scope import ScopeManager
+        return JSONResponse(ScopeManager().data)
+
+    @app.post("/api/cyber/scope")
+    async def api_set_scope(payload: dict[str, Any]) -> JSONResponse:
+        from core.scope import ScopeManager
+        sm = ScopeManager()
+        data = sm.configure(
+            allow=payload.get("allow") if isinstance(payload.get("allow"), list) else None,
+            exclude=payload.get("exclude") if isinstance(payload.get("exclude"), list) else None,
+            enforced=bool(payload["enforced"]) if "enforced" in payload else None,
+            engagement=str(payload["engagement"]) if payload.get("engagement") else None,
+        )
+        return JSONResponse(data)
+
+    @app.get("/api/cyber/findings")
+    async def api_get_findings(engagement: str | None = None) -> JSONResponse:
+        from core.findings import FindingsManager
+        from core.scope import ScopeManager
+        eng = engagement or ScopeManager().data.get("engagement", "default")
+        fm = FindingsManager()
+        return JSONResponse({"engagement": eng, "findings": fm.list_findings(eng)})
+
+    @app.post("/api/cyber/findings/export")
+    async def api_export_findings(payload: dict[str, Any]) -> JSONResponse:
+        from core.findings import FindingsManager
+        from core.scope import ScopeManager
+        eng = str(payload.get("engagement") or ScopeManager().data.get("engagement", "default"))
+        fmt = str(payload.get("format") or "markdown").lower()
+        if fmt not in {"markdown", "html", "sarif"}:
+            return JSONResponse({"error": "Format invalide (markdown, html, sarif)."}, status_code=400)
+        out_path = FindingsManager().export_report(engagement=eng, fmt=fmt)
+        return JSONResponse({"ok": True, "path": str(out_path), "name": out_path.name})
+
+    @app.get("/api/audit")
+    async def api_get_audit(limit: int = 50) -> JSONResponse:
+        from core.policy import AUDIT_LOG_PATH
+        entries: list[dict[str, Any]] = []
+        if AUDIT_LOG_PATH.exists():
+            lines = AUDIT_LOG_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
+            for ln in reversed(lines[-max(1, min(int(limit), 200)) :]):
+                try:
+                    entries.append(json.loads(ln))
+                except Exception:
+                    continue
+        return JSONResponse({"entries": entries})
+
+    @app.get("/api/policy")
+    async def api_get_policy() -> JSONResponse:
+        return JSONResponse(
+            {
+                "permissions": config.data.get("permissions", {"allow": [], "ask": [], "deny": []}),
+                "hooks": config.data.get("hooks", {}),
+                "fallback_profiles": config.fallback_profiles,
+            }
+        )
+
+    @app.post("/api/policy")
+    async def api_set_policy(payload: dict[str, Any]) -> JSONResponse:
+        if "permissions" in payload:
+            perms = payload["permissions"]
+            if not isinstance(perms, dict):
+                return JSONResponse({"error": "'permissions' doit être un objet JSON."}, status_code=400)
+            config.data["permissions"] = {
+                "allow": [str(x) for x in perms.get("allow", []) if isinstance(x, str)],
+                "ask": [str(x) for x in perms.get("ask", []) if isinstance(x, str)],
+                "deny": [str(x) for x in perms.get("deny", []) if isinstance(x, str)],
+            }
+        if "hooks" in payload:
+            hooks = payload["hooks"]
+            if not isinstance(hooks, dict):
+                return JSONResponse({"error": "'hooks' doit être un objet JSON."}, status_code=400)
+            config.data["hooks"] = hooks
+        if "fallback_profiles" in payload and isinstance(payload["fallback_profiles"], list):
+            config.data["fallback_profiles"] = [str(x) for x in payload["fallback_profiles"] if isinstance(x, str)]
+        config.save()
+        return JSONResponse(
+            {
+                "ok": True,
+                "permissions": config.data.get("permissions", {}),
+                "hooks": config.data.get("hooks", {}),
+                "fallback_profiles": config.fallback_profiles,
+            }
+        )
+
     @app.post("/api/upload")
     async def api_upload_file(file: UploadFile = File(...)) -> JSONResponse:
         raw_name = Path(file.filename or "fichier").name

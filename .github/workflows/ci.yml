@@ -1,0 +1,28 @@
+name: VexCore CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run Core Tests
+        run: python tests/test_core.py
+      - name: Run Security Tests (Phase 1)
+        run: python tests/test_security.py
+      - name: Run Engine Tests (Phase 2)
+        run: python tests/test_phase2.py
+      - name: Run Cybersecurity Tests (Phase 3)
+        run: python tests/test_phase3.py
+      - name: Run Integration & Phase 4 Tests
+        run: python tests/test_phase4.py

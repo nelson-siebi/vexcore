@@ -567,4 +567,132 @@ def get_cyber_tool_specs(
             "handler": manage_findings,
             "risk_fn": lambda args: "low" if str(args.get("action", "list")).lower() == "list" else "medium",
         },
+        {
+            "name": "scan_dependencies",
+            "description": (
+                "Analyse les manifestes de dépendances (requirements.txt, package.json, go.mod, composer.json, Cargo.toml) "
+                "et interroge l'API gratuite OSV.dev (zéro clé requise) pour lister les CVE connues."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Dossier ou fichier manifeste à auditer ('.' par défaut)."},
+                },
+            },
+            "handler": _make_scan_dependencies(workspace_dir),
+            "risk": "low",
+        },
     ]
+
+
+def extract_dependencies_from_path(root: Path) -> list[dict[str, str]]:
+    """Extracts (name, version, ecosystem, source) tuples from common dependency manifests."""
+    deps: list[dict[str, str]] = []
+    files = [root] if root.is_file() else [
+        f for f in root.rglob("*")
+        if f.is_file()
+        and not any(part in _IGNORED_SCAN_DIRS for part in f.parts)
+        and f.name in {"requirements.txt", "package.json", "go.mod", "composer.json", "Cargo.toml"}
+    ]
+
+    for f in files[:25]:
+        rel = str(f.relative_to(root)) if f != root else f.name
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            continue
+
+        if f.name == "requirements.txt":
+            for ln in text.splitlines():
+                ln = ln.split("#", 1)[0].strip()
+                if not ln or ln.startswith(("-", "http://", "https://")):
+                    continue
+                m = re.match(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*(?:==|>=|~=)\s*([A-Za-z0-9._-]+)", ln)
+                if m:
+                    deps.append({"name": m.group(1), "version": m.group(2), "ecosystem": "PyPI", "source": rel})
+        elif f.name == "package.json":
+            try:
+                data = json.loads(text)
+                for sec in ("dependencies", "devDependencies"):
+                    for pkg, ver in (data.get(sec) or {}).items():
+                        clean_v = re.sub(r"^[\^~>=<\s]+", "", str(ver)).split()[0]
+                        if re.match(r"^\d+\.\d+", clean_v):
+                            deps.append({"name": str(pkg), "version": clean_v, "ecosystem": "npm", "source": rel})
+            except Exception:
+                pass
+        elif f.name == "go.mod":
+            for m in re.finditer(r"^\s*([a-zA-Z0-9._/-]+)\s+v([0-9]+\.[0-9]+\.[0-9]+[^\s]*)", text, re.MULTILINE):
+                deps.append({"name": m.group(1), "version": m.group(2), "ecosystem": "Go", "source": rel})
+        elif f.name == "composer.json":
+            try:
+                data = json.loads(text)
+                for pkg, ver in (data.get("require") or {}).items():
+                    if "/" not in str(pkg):
+                        continue
+                    clean_v = re.sub(r"^[\^~>=<\sv]+", "", str(ver)).split()[0]
+                    if re.match(r"^\d+\.\d+", clean_v):
+                        deps.append({"name": str(pkg), "version": clean_v, "ecosystem": "Packagist", "source": rel})
+            except Exception:
+                pass
+        elif f.name == "Cargo.toml":
+            for m in re.finditer(r'^([A-Za-z0-9_-]+)\s*=\s*"[\^~>=<\s]*([0-9]+\.[0-9]+[^"]*)"', text, re.MULTILINE):
+                deps.append({"name": m.group(1), "version": m.group(2), "ecosystem": "crates.io", "source": rel})
+
+    # Deduplicate
+    seen: set[tuple[str, str, str]] = set()
+    unique: list[dict[str, str]] = []
+    for d in deps:
+        key = (d["ecosystem"], d["name"].lower(), d["version"])
+        if key not in seen:
+            seen.add(key)
+            unique.append(d)
+    return unique[:120]
+
+
+def _make_scan_dependencies(workspace_dir: Path):
+    async def scan_dependencies(path: str = ".") -> str:
+        root = Path(path)
+        if not root.is_absolute():
+            root = (workspace_dir / root).resolve()
+        if not root.exists():
+            return f"Erreur : chemin introuvable '{root}'."
+
+        deps = extract_dependencies_from_path(root)
+        if not deps:
+            return f"Aucune dépendance versionnée trouvée (requirements.txt, package.json, go.mod, composer.json, Cargo.toml) dans `{root}`."
+
+        queries = [
+            {"package": {"name": d["name"], "ecosystem": d["ecosystem"]}, "version": d["version"]}
+            for d in deps
+        ]
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                r = await client.post("https://api.osv.dev/v1/querybatch", json={"queries": queries})
+                r.raise_for_status()
+                results = r.json().get("results", [])
+        except Exception as exc:
+            return f"Erreur lors de l'interrogation OSV.dev ({len(deps)} dépendances extraites) : {exc}"
+
+        vuln_rows: list[str] = []
+        for dep, res in zip(deps, results):
+            vulns = res.get("vulns") or []
+            if not vulns:
+                continue
+            ids = ", ".join(str(v.get("id", "?")) for v in vulns[:5])
+            if len(vulns) > 5:
+                ids += f" (+{len(vulns) - 5})"
+            vuln_rows.append(
+                f"| `{dep['name']}` | `{dep['version']}` | `{dep['ecosystem']}` | `{dep['source']}` | **{len(vulns)}** (`{ids}`) |"
+            )
+
+        if not vuln_rows:
+            return f"✓ Aucune vulnérabilité connue (OSV.dev) détectée sur {len(deps)} dépendance(s) analysée(s)."
+
+        header = [
+            f"### Vulnérabilités de dépendances OSV.dev ({len(vuln_rows)} paquet(s) affecté(s) sur {len(deps)} analysés)",
+            "| Paquet | Version | Écosystème | Source | CVE / OSV IDs |",
+            "| :--- | :--- | :--- | :--- | :--- |",
+        ]
+        return "\n".join(header + vuln_rows)
+
+    return scan_dependencies

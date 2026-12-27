@@ -207,7 +207,7 @@ def _extract_design_summary(raw_html: str, base_url: str) -> str:
     return "\n".join(lines)
 
 
-def get_web_tool_specs() -> list[dict[str, Any]]:
+def get_web_tool_specs(scope_manager: Any | None = None) -> list[dict[str, Any]]:
     async def search_web(query: str, max_results: int = 6) -> str:
         limit = max(1, min(int(max_results), 10))
         merged: list[dict[str, str]] = []
@@ -259,6 +259,10 @@ def get_web_tool_specs() -> list[dict[str, Any]]:
     ) -> str:
         if not url.startswith(("http://", "https://")):
             url = "https://" + url
+        if scope_manager is not None:
+            ok, reason = scope_manager.check_target(url)
+            if not ok:
+                return f"Erreur : {reason}"
         cap = max(500, min(int(max_chars), 20000))
         try:
             async with httpx.AsyncClient(

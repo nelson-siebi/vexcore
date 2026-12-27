@@ -266,7 +266,12 @@ class CLIInterface:
                 "  /workspace [chemin]    Afficher ou changer de dossier de travail\n"
                 "  /tasks [kill <id>]     Lister ou arrêter les tâches en arrière-plan\n"
                 "  /skills                Lister les Skills disponibles dans skills/\n"
-                "  /status                Afficher l'état complet (modèle, workspace, MCP, tâches)\n"
+                "  /status                Afficher l'état complet (modèle, workspace, tokens, MCP, tâches)\n"
+                "  /usage                 Afficher la consommation de tokens de la session\n"
+                "  /compact               Compacter manuellement l'historique de conversation\n"
+                "  /scope                 Afficher le périmètre autorisé (Rules of Engagement)\n"
+                "  /findings [engagement] Lister les constats de sécurité enregistrés\n"
+                "  /audit [N]             Afficher les N dernières actions du journal d'audit\n"
                 "  /versions              Voir l'historique des versions de fichiers\n"
                 "  /restore <id>          Restaurer un fichier à une version précédente\n"
                 "  /mode [smart|ask_all|auto]  Changer le niveau de validation\n"
@@ -291,16 +296,61 @@ class CLIInterface:
             else:
                 for s in skills:
                     console.print(f"  [bold cyan]{s['name']}[/bold cyan] — {s['description']}")
+        elif cmd == "/usage":
+            u = self.engine.session_usage
+            console.print(
+                f"[bold cyan]Tokens session :[/bold cyan] total=[bold]{u['total_tokens']}[/bold] "
+                f"(prompt={u['prompt_tokens']}, completion={u['completion_tokens']}) | "
+                f"mémoire={self.engine.memory.estimate_chars()} chars / {self.config.active_context_chars}"
+            )
+        elif cmd == "/compact":
+            old_msgs, split_idx = self.engine.memory.get_compaction_slice(keep_recent=6)
+            if not old_msgs:
+                console.print("[dim]Mémoire trop courte pour être compactée.[/dim]")
+            else:
+                ok = await self.engine.maybe_compact_memory()
+                if not ok:
+                    console.print("[dim]Mémoire sous le seuil d'auto-compaction (rien à compacter).[/dim]")
+                else:
+                    console.print(f"[green]✓ Mémoire compactée ({len(self.engine.memory.messages)} messages restants).[/green]")
+        elif cmd == "/scope":
+            console.print(json.dumps(self.engine.scope.data, indent=2, ensure_ascii=False))
+        elif cmd == "/findings":
+            eng = parts[1] if len(parts) > 1 else self.engine.scope.data.get("engagement", "default")
+            items = self.engine.findings.list_findings(eng)
+            if not items:
+                console.print(f"[dim]Aucun constat pour l'engagement '{eng}'.[/dim]")
+            else:
+                for it in items:
+                    console.print(f"  [bold]{it['id']}[/bold] [{it['severity']}] {it['title']} — [dim]{it['asset']}[/dim]")
+        elif cmd == "/audit":
+            n = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 15
+            ap = self.engine.policy.audit_path
+            if not ap.exists():
+                console.print("[dim]Aucune entrée dans le journal d'audit.[/dim]")
+            else:
+                lines = ap.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+                for ln in lines:
+                    try:
+                        rec = json.loads(ln)
+                        console.print(
+                            f"  [dim]{rec.get('ts', '')}[/dim] [bold]{rec.get('tool')}[/bold] "
+                            f"({rec.get('risk')}) -> {rec.get('decision')} [{rec.get('elapsed_ms', 0)}ms]"
+                        )
+                    except Exception:
+                        continue
         elif cmd == "/status":
             prof = self.config.active_profile
             mcps = ", ".join(self.engine.mcp.connections.keys()) or "aucun"
+            u = self.engine.session_usage
+            fb = ", ".join(self.config.fallback_profiles) or "aucun"
             console.print(
                 Panel(
-                    f"Profil : [bold]{self.config.active_profile_name}[/bold] ({prof.get('model')})\n"
+                    f"Profil : [bold]{self.config.active_profile_name}[/bold] ({prof.get('model')}) | Fallback : [dim]{fb}[/dim]\n"
                     f"URL    : [dim]{prof.get('base_url')}[/dim]\n"
                     f"Workspace : [bold]{self.config.workspace_dir}[/bold]\n"
-                    f"Validation : [bold]{self.config.approval_mode}[/bold]\n"
-                    f"MCP connectés : [bold]{mcps}[/bold] | Tâches actives : [bold]{len(self.engine.tasks.tasks)}[/bold]",
+                    f"Validation : [bold]{self.config.approval_mode}[/bold] | Tokens session : [bold]{u['total_tokens']}[/bold]\n"
+                    f"MCP connectés : [bold]{mcps}[/bold] | Tâches : [bold]{len(self.engine.tasks.tasks)}[/bold] | PTY : [bold]{len(self.engine.pty.sessions)}[/bold]",
                     title="[bold]État VexCore[/bold]",
                     border_style="cyan",
                 )

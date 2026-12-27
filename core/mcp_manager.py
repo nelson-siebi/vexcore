@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from core.config import MCP_CONFIG_PATH
+from core.config import MCP_CONFIG_PATH, expand_env_str
 
 
 def _format_mcp_content(resp: dict[str, Any]) -> str:
@@ -264,19 +264,23 @@ class MCPManager:
             if not isinstance(cfg, dict) or cfg.get("disabled"):
                 continue
             timeout = float(cfg.get("timeout", 45.0))
-            url = cfg.get("url")
+            url = expand_env_str(cfg.get("url"))
             cmd = cfg.get("command")
             conn: StdioMCPConnection | HttpMCPConnection | None = None
             if isinstance(url, str) and url.strip():
+                raw_hdrs = cfg.get("headers") or {}
+                hdrs = {str(k): str(expand_env_str(v)) for k, v in raw_hdrs.items()} if isinstance(raw_hdrs, dict) else {}
                 conn = HttpMCPConnection(
-                    name, url=url.strip(), headers=cfg.get("headers"), timeout=timeout
+                    name, url=url.strip(), headers=hdrs, timeout=timeout
                 )
             elif isinstance(cmd, str) and cmd.strip():
+                raw_env = cfg.get("env") or {}
+                env_map = {str(k): str(expand_env_str(v)) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
                 conn = StdioMCPConnection(
                     name,
                     command=cmd.strip(),
                     args=cfg.get("args", []),
-                    env=cfg.get("env", {}),
+                    env=env_map,
                     timeout=timeout,
                 )
             if conn is None:

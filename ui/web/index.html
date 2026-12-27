@@ -1586,6 +1586,7 @@
             </label>
             <select id="inlineProfileSelect" class="inline-model-select" title="Changer rapidement de modèle"></select>
             <button class="pill-btn" id="tasksBtn" onclick="openTasksModal()" title="Voir les tâches en arrière-plan">⚡ Tâches</button>
+            <button class="pill-btn" onclick="openCyberModal()" title="Scope (RoE), Findings & Journal d'audit">🛡 Cyber</button>
             <button class="pill-btn" onclick="openHistory()" title="Voir les versions sauvegardées">🕒 Versions</button>
           </div>
           <div style="display:flex; gap:8px; align-items:center;">
@@ -1602,12 +1603,61 @@
       </div>
       <div class="bottom-status-bar">
         <span class="status-pill" id="statusText">Prêt</span>
+        <span id="usagePill" style="font-size:0.74rem; color:var(--text-muted); display:none;" title="Tokens consommés dans la session">🪙 0 tok</span>
         <span>Entrée pour envoyer · Maj+Entrée pour nouvelle ligne</span>
       </div>
     </div>
   </main>
 
   <button id="scrollBottomBtn" title="Revenir en bas" onclick="scrollBottom(true)">↓</button>
+
+  <!-- Cyber / Scope / Findings / Audit Modal -->
+  <div class="modal-backdrop" id="cyberModal" onclick="if(event.target===this) closeCyberModal()">
+    <div class="modal" style="max-width:740px;">
+      <div class="modal-head">
+        <h2>🛡 Cybersécurité & Gouvernance</h2>
+        <button class="icon-btn" onclick="closeCyberModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap;">
+          <button class="pill-btn" onclick="showCyberTab('scope')">🎯 Scope (RoE)</button>
+          <button class="pill-btn" onclick="showCyberTab('findings')">📋 Findings</button>
+          <button class="pill-btn" onclick="showCyberTab('audit')">📜 Audit Log</button>
+        </div>
+        <div id="cyberTabScope">
+          <div class="field-group">
+            <label>Engagement actif</label>
+            <input type="text" id="scopeEngagement" placeholder="default" />
+          </div>
+          <div class="field-group">
+            <label>Cibles autorisées (1 par ligne : domaine, *.domaine, IP ou CIDR)</label>
+            <textarea id="scopeAllow" rows="3" style="width:100%; font-family:monospace;"></textarea>
+          </div>
+          <div class="field-group">
+            <label>Cibles exclues (1 par ligne)</label>
+            <textarea id="scopeExclude" rows="2" style="width:100%; font-family:monospace;"></textarea>
+          </div>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:8px;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+              <input type="checkbox" id="scopeEnforced" /> Verrouiller strictement hors périmètre (enforced)
+            </label>
+            <button class="btn-primary" style="width:auto; padding:8px 16px;" onclick="saveCyberScope()">Enregistrer Scope</button>
+          </div>
+        </div>
+        <div id="cyberTabFindings" style="display:none;">
+          <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+            <button class="pill-btn" onclick="exportCyberReport('markdown')">⬇ Export Markdown</button>
+            <button class="pill-btn" onclick="exportCyberReport('html')">⬇ Export HTML</button>
+            <button class="pill-btn" onclick="exportCyberReport('sarif')">⬇ Export SARIF</button>
+          </div>
+          <div id="cyberFindingsList" style="max-height:360px; overflow:auto; font-size:0.84rem;"></div>
+        </div>
+        <div id="cyberTabAudit" style="display:none;">
+          <div id="cyberAuditList" style="max-height:380px; overflow:auto; font-family:ui-monospace,monospace; font-size:0.78rem;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- History / Versioning Modal -->
   <!-- Background Tasks Modal -->
@@ -2096,6 +2146,15 @@
           turn.labelEl.textContent = focus;
           statusText.textContent = focus;
         }
+      } else if (type === "usage_update") {
+        const sess = payload.session || {};
+        const tot = Number(sess.total_tokens || 0);
+        const pill = document.getElementById("usagePill");
+        if (pill && tot > 0) {
+          pill.style.display = "inline-block";
+          pill.textContent = `🪙 ${tot.toLocaleString()} tok`;
+          pill.title = `Prompt: ${sess.prompt_tokens || 0} · Completion: ${sess.completion_tokens || 0}`;
+        }
       } else if (type === "plan_update") {
         showChatView();
         renderPlan(payload.steps || []);
@@ -2204,7 +2263,7 @@
         const box = document.createElement("div");
         box.className = "action-box";
         box.innerHTML = `
-          <div class="action-title">✦ Aegis demande ton intervention</div>
+          <div class="action-title">✦ VexCore demande ton intervention</div>
           <div class="action-body">${escapeHtml(payload.question)}</div>
           <div class="action-row">
             <input type="text" placeholder="Écris ta réponse ici..." />
@@ -2787,6 +2846,84 @@
     function closeTasksModal() {
       document.getElementById("tasksModal").classList.remove("open");
       if (tasksPollTimer) { clearInterval(tasksPollTimer); tasksPollTimer = null; }
+    }
+
+    async function openCyberModal() {
+      document.getElementById("cyberModal").classList.add("open");
+      await showCyberTab("scope");
+    }
+    function closeCyberModal() {
+      document.getElementById("cyberModal").classList.remove("open");
+    }
+    async function showCyberTab(tab) {
+      document.getElementById("cyberTabScope").style.display = tab === "scope" ? "block" : "none";
+      document.getElementById("cyberTabFindings").style.display = tab === "findings" ? "block" : "none";
+      document.getElementById("cyberTabAudit").style.display = tab === "audit" ? "block" : "none";
+      if (tab === "scope") {
+        const res = await fetch("/api/cyber/scope");
+        if (res.ok) {
+          const d = await res.json();
+          document.getElementById("scopeEngagement").value = d.engagement || "default";
+          document.getElementById("scopeAllow").value = (d.allow || []).join("\n");
+          document.getElementById("scopeExclude").value = (d.exclude || []).join("\n");
+          document.getElementById("scopeEnforced").checked = !!d.enforced;
+        }
+      } else if (tab === "findings") {
+        const res = await fetch("/api/cyber/findings");
+        const el = document.getElementById("cyberFindingsList");
+        if (!res.ok) { el.textContent = "Erreur de chargement."; return; }
+        const d = await res.json();
+        const items = d.findings || [];
+        if (!items.length) {
+          el.innerHTML = `<div style="color:var(--text-muted);">Aucun constat pour l'engagement <strong>${escapeHtml(d.engagement || "default")}</strong>.</div>`;
+        } else {
+          el.innerHTML = items.map(f => `
+            <div style="border:1px solid var(--border); border-radius:8px; padding:10px; margin-bottom:8px;">
+              <div><strong>[${escapeHtml(f.severity)}] ${escapeHtml(f.title)}</strong> <code>${escapeHtml(f.id)}</code></div>
+              <div style="color:var(--text-muted); font-size:0.78rem; margin:4px 0;">${escapeHtml(f.asset)} · ${escapeHtml(f.cwe || "-")} · ${escapeHtml(f.status)}</div>
+              <div>${escapeHtml(f.description || "")}</div>
+            </div>
+          `).join("");
+        }
+      } else if (tab === "audit") {
+        const res = await fetch("/api/audit?limit=60");
+        const el = document.getElementById("cyberAuditList");
+        if (!res.ok) { el.textContent = "Erreur de chargement."; return; }
+        const d = await res.json();
+        const entries = d.entries || [];
+        if (!entries.length) {
+          el.textContent = "Aucune action enregistrée dans .vexcore/audit.jsonl.";
+        } else {
+          el.innerHTML = entries.map(e =>
+            `<div style="padding:4px 0; border-bottom:1px solid var(--border);">[${escapeHtml(e.ts || "")}] <strong>${escapeHtml(e.tool || "")}</strong> (${escapeHtml(e.risk || "")}) → ${escapeHtml(e.decision || "")} (${Number(e.elapsed_ms || 0)}ms)</div>`
+          ).join("");
+        }
+      }
+    }
+    async function saveCyberScope() {
+      const engagement = document.getElementById("scopeEngagement").value.trim() || "default";
+      const allow = document.getElementById("scopeAllow").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const exclude = document.getElementById("scopeExclude").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const enforced = document.getElementById("scopeEnforced").checked;
+      const res = await fetch("/api/cyber/scope", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ engagement, allow, exclude, enforced })
+      });
+      if (res.ok) alert("Périmètre (RoE) enregistré !");
+      else alert("Erreur lors de l'enregistrement du Scope.");
+    }
+    async function exportCyberReport(format) {
+      const res = await fetch("/api/cyber/findings/export", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format })
+      });
+      const d = await res.json();
+      if (res.ok && d.path) {
+        closeCyberModal();
+        openFilePreview(d.path);
+      } else {
+        alert(d.error || "Erreur export rapport.");
+      }
     }
 
     function killBgTask(id) {

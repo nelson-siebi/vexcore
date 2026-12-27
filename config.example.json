@@ -1,5 +1,6 @@
 {
-  "active_profile": "colab",
+  "active_profile": "kaggle_2xt4",
+  "fallback_profiles": ["groq", "openrouter"],
   "approval_mode": "smart",
   "max_iterations": 25,
   "workspace_dir": ".",
@@ -7,12 +8,40 @@
     "host": "127.0.0.1",
     "port": 8000
   },
+  "permissions": {
+    "allow": [
+      "run_command(git status*)",
+      "run_command(git diff*)",
+      "run_command(git log*)"
+    ],
+    "ask": [],
+    "deny": [
+      "write_file(.env*)",
+      "edit_file(.env*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [],
+    "PostToolUse": [],
+    "OnError": []
+  },
   "profiles": {
+    "kaggle_2xt4": {
+      "label": "Kaggle 2xT4 (Qwen3 30B-A3B MoE)",
+      "base_url": "https://VOTRE-TUNNEL.trycloudflare.com/v1",
+      "api_key": "ollama",
+      "model": "qwen3:30b-a3b",
+      "context_window": 32768,
+      "temperature": 0.2,
+      "supports_vision": false,
+      "fallback_tool_parsing": true
+    },
     "colab": {
       "label": "Colab T4 (Qwen3 14B Abliterated)",
       "base_url": "https://VOTRE-TUNNEL.trycloudflare.com/v1",
       "api_key": "ollama",
       "model": "huihui_ai/qwen3-abliterated:14b-v2",
+      "context_window": 16384,
       "temperature": 0.2,
       "supports_vision": false,
       "fallback_tool_parsing": true
@@ -20,17 +49,9 @@
     "groq": {
       "label": "Groq (GPT-OSS 120B)",
       "base_url": "https://api.groq.com/openai/v1",
-      "api_key": "gsk_VOTRE_CLE_GROQ",
+      "api_key": "${GROQ_API_KEY}",
       "model": "openai/gpt-oss-120b",
-      "temperature": 0.2,
-      "supports_vision": false,
-      "fallback_tool_parsing": true
-    },
-    "groq_qwen": {
-      "label": "Groq (Qwen 3.8 27B)",
-      "base_url": "https://api.groq.com/openai/v1",
-      "api_key": "gsk_VOTRE_CLE_GROQ",
-      "model": "qwen/qwen3.8-27b",
+      "context_window": 16384,
       "temperature": 0.2,
       "supports_vision": false,
       "fallback_tool_parsing": true
@@ -38,8 +59,9 @@
     "openrouter": {
       "label": "OpenRouter",
       "base_url": "https://openrouter.ai/api/v1",
-      "api_key": "sk-or-v1-VOTRE_CLE",
+      "api_key": "${OPENROUTER_API_KEY}",
       "model": "qwen/qwen-2.5-coder-32b-instruct",
+      "context_window": 65536,
       "temperature": 0.2,
       "supports_vision": true,
       "fallback_tool_parsing": false
@@ -47,17 +69,9 @@
     "deepseek": {
       "label": "DeepSeek API",
       "base_url": "https://api.deepseek.com/v1",
-      "api_key": "sk-VOTRE_CLE_DEEPSEEK",
+      "api_key": "${DEEPSEEK_API_KEY}",
       "model": "deepseek-chat",
-      "temperature": 0.2,
-      "supports_vision": false,
-      "fallback_tool_parsing": false
-    },
-    "mistral": {
-      "label": "Mistral / Codestral",
-      "base_url": "https://api.mistral.ai/v1",
-      "api_key": "VOTRE_CLE_MISTRAL",
-      "model": "codestral-latest",
+      "context_window": 65536,
       "temperature": 0.2,
       "supports_vision": false,
       "fallback_tool_parsing": false
@@ -67,6 +81,7 @@
       "base_url": "http://127.0.0.1:11434/v1",
       "api_key": "ollama",
       "model": "qwen2.5-coder:7b",
+      "context_window": 16384,
       "temperature": 0.2,
       "supports_vision": false,
       "fallback_tool_parsing": true
