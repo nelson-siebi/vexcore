@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 
 import uvicorn
 
@@ -46,8 +47,10 @@ def main() -> None:
 
     if args.web:
         web_cfg = config.data.get("web", {})
-        host = args.host or web_cfg.get("host", "127.0.0.1")
-        port = args.port or int(web_cfg.get("port", 8000))
+        env_port = os.environ.get("PORT")
+        default_host = "0.0.0.0" if env_port else web_cfg.get("host", "127.0.0.1")
+        host = args.host or default_host
+        port = args.port or int(env_port or web_cfg.get("port", 8000))
         app = create_app(config)
         print(f"VexCore Web UI disponible sur : http://{host}:{port}")
         uvicorn.run(app, host=host, port=port)

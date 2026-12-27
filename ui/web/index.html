@@ -1456,13 +1456,218 @@
     .skill-card strong { font-size: 0.86rem; color: var(--text); }
     .skill-card p { font-size: 0.8rem; color: var(--text-secondary); margin-top: 3px; line-height: 1.4; }
 
-    @media (max-width: 900px) {
-      aside {
+    /* Mobile Drawer Backdrop & Menu Trigger (UPDI §2) */
+    .mobile-only {
+      display: none !important;
+    }
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.5);
+      backdrop-filter: blur(2px);
+      z-index: 55;
+      display: none;
+    }
+    .drawer-backdrop.open {
+      display: block;
+    }
+
+    /* UPDI §4: Intrinsic overflow guards, dynamic viewport & tabular numerals */
+    body {
+      height: 100dvh;
+      max-width: 100vw;
+      overflow-x: hidden;
+    }
+    main {
+      min-width: 0;
+    }
+    #usagePill, .status-pill {
+      font-variant-numeric: tabular-nums;
+    }
+    .msg table {
+      display: block;
+      max-width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .msg pre, .code-wrap pre {
+      max-width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    #welcomeView h1 {
+      font-size: clamp(1.35rem, 1rem + 1.8vw, 1.95rem);
+      text-wrap: balance;
+    }
+    #welcomeView p {
+      text-wrap: pretty;
+    }
+
+    @media (max-width: 860px) {
+      .mobile-only {
+        display: inline-flex !important;
+      }
+      .desktop-only {
+        display: none !important;
+      }
+
+      /* Hide left icon rail to reclaim 56px; sidebar becomes slide-over drawer */
+      .rail {
         display: none;
       }
 
+      aside {
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: min(84vw, 310px);
+        max-width: 310px;
+        z-index: 60;
+        transform: translateX(-100%);
+        transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+      }
+      aside.drawer-open {
+        transform: translateX(0);
+      }
+
+      /* Compact single-row mobile header (UPDI §2) */
+      header {
+        padding: 8px 12px !important;
+        gap: 8px;
+        min-height: 52px;
+      }
+      .header-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        flex: 1;
+      }
+      .model-badge {
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 0.78rem;
+      }
+
+      /* Chat & Welcome spacing */
+      .workspace-body {
+        padding: 12px 12px 16px !important;
+      }
+      #welcomeView {
+        padding: 18px 8px !important;
+      }
       .starter-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: 1fr !important;
+        gap: 10px;
+      }
+      .msg {
+        max-width: 96% !important;
+      }
+
+      /* Composer & single-row scrollable toolbar (zero jagged wrapping) */
+      .composer-wrap {
+        padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px)) !important;
+      }
+      .composer-box {
+        padding: 8px 10px;
+        border-radius: 14px;
+      }
+      #promptInput {
+        font-size: 16px; /* Prevents iOS Safari auto-zoom on focus */
+        min-height: 42px;
+      }
+      .composer-toolbar {
+        gap: 6px;
+      }
+      .toolbar-left {
+        flex: 1;
+        min-width: 0;
+        overflow-x: auto;
+        flex-wrap: nowrap;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+        padding-bottom: 2px;
+      }
+      .toolbar-left::-webkit-scrollbar {
+        display: none;
+      }
+      .toolbar-left > * {
+        flex-shrink: 0;
+      }
+      .inline-model-select {
+        max-width: 145px;
+      }
+      .bottom-status-bar {
+        padding: 4px 2px 0;
+        justify-content: space-between;
+      }
+
+      /* Modals & Settings adapted as mobile sheets (UPDI §2 & §4) */
+      .modal-backdrop {
+        align-items: flex-end;
+        padding: 0;
+      }
+      .modal {
+        width: 100vw !important;
+        max-width: 100vw !important;
+        max-height: 92dvh !important;
+        border-radius: 16px 16px 0 0;
+        padding: 16px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+        overflow-y: auto;
+      }
+      .side-drawer {
+        width: 100vw !important;
+        max-width: 100vw !important;
+        height: 94dvh !important;
+        border-radius: 16px 16px 0 0;
+      }
+      .settings-shell {
+        width: 100vw !important;
+        max-width: 100vw !important;
+        height: 92dvh !important;
+        max-height: 92dvh !important;
+        flex-direction: column !important;
+        border-radius: 16px 16px 0 0;
+      }
+      .settings-nav {
+        width: 100% !important;
+        flex-direction: row !important;
+        overflow-x: auto;
+        scrollbar-width: none;
+        border-right: none !important;
+        border-bottom: 1px solid var(--border);
+        padding: 10px 12px !important;
+        gap: 6px;
+        align-items: center;
+      }
+      .settings-nav::-webkit-scrollbar {
+        display: none;
+      }
+      .settings-nav h3 {
+        display: none;
+      }
+      .stab-btn {
+        white-space: nowrap;
+        flex-shrink: 0;
+        padding: 8px 12px;
+      }
+      .settings-pane {
+        padding: 16px !important;
+      }
+    }
+
+    /* UPDI §5: Touch ergonomics on coarse pointers (minimum ~42-44px hit areas) */
+    @media (pointer: coarse) {
+      .pill-btn, .icon-btn, .send-btn, .stab-btn {
+        min-height: 40px;
+      }
+      .send-btn {
+        width: 44px;
+        height: 44px;
       }
     }
   </style>
@@ -1500,19 +1705,25 @@
     </button>
   </nav>
 
-  <!-- Minimal Clean Sidebar -->
-  <aside>
+  <!-- Mobile Drawer Backdrop -->
+  <div class="drawer-backdrop" id="mobileDrawerBackdrop" onclick="closeMobileDrawer()"></div>
+
+  <!-- Minimal Clean Sidebar (Slide-over Drawer on Mobile) -->
+  <aside id="sidebarDrawer">
     <div class="sidebar-header">
       <span class="brand-name">VexCore</span>
-      <span class="conn-pill" id="connPill"><span class="conn-dot"></span> En ligne</span>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <span class="conn-pill" id="connPill"><span class="conn-dot"></span> En ligne</span>
+        <button class="icon-btn mobile-only" onclick="closeMobileDrawer()" aria-label="Fermer le menu" style="padding:4px 8px;">✕</button>
+      </div>
     </div>
 
-    <button class="btn-primary" onclick="clearChat()">+ Nouvelle session</button>
+    <button class="btn-primary" onclick="clearChat(); closeMobileDrawer();">+ Nouvelle session</button>
 
     <div class="field-group">
       <span class="section-label">Workspace actif</span>
       <div id="workspaceDisplay" style="font-size:0.8rem; color:var(--text); background:var(--bg-canvas); border:1px solid var(--border); border-radius:8px; padding:8px 10px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500;" title="">Chargement...</div>
-      <button class="btn-secondary" style="padding:7px 12px; font-size:0.8rem;" onclick="openFolderPicker()">📁 Choisir / Créer un dossier</button>
+      <button class="btn-secondary" style="padding:7px 12px; font-size:0.8rem;" onclick="openFolderPicker(); closeMobileDrawer();">📁 Choisir / Créer un dossier</button>
     </div>
 
     <div class="sessions-wrap">
@@ -1521,8 +1732,9 @@
     </div>
 
     <div style="display:flex; flex-direction:column; gap:8px; flex-shrink:0;">
-      <button class="btn-secondary" style="padding:8px 12px; font-size:0.82rem;" onclick="openHistory()">🕒 Historique des versions</button>
-      <button class="btn-secondary" style="padding:8px 12px; font-size:0.82rem;" onclick="openSettings()">⚙ Paramètres & MCP</button>
+      <button class="btn-secondary mobile-only" style="padding:8px 12px; font-size:0.82rem; justify-content:center;" onclick="toggleTheme()">🌓 Thème Clair / Sombre</button>
+      <button class="btn-secondary" style="padding:8px 12px; font-size:0.82rem;" onclick="openHistory(); closeMobileDrawer();">🕒 Historique des versions</button>
+      <button class="btn-secondary" style="padding:8px 12px; font-size:0.82rem;" onclick="openSettings(); closeMobileDrawer();">⚙ Paramètres & MCP</button>
     </div>
   </aside>
 
@@ -1530,11 +1742,13 @@
   <main>
     <header>
       <div class="header-left">
+        <button class="pill-btn mobile-only" id="mobileMenuBtn" onclick="toggleMobileDrawer()" aria-label="Ouvrir le menu" style="padding:6px 10px;">☰</button>
         <span class="model-badge" id="headerModel">🔄 Synchronisation...</span>
       </div>
-      <div style="display:flex; gap:8px; align-items:center;">
-        <button class="pill-btn" onclick="syncOperationalModels(true)" title="Vérifier les modèles IA opérationnels">↻ Sync modèles</button>
-        <button class="pill-btn" onclick="exportChatMarkdown()" title="Télécharger la discussion en Markdown (.md)">⬇ Export .md</button>
+      <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
+        <button class="pill-btn" onclick="syncOperationalModels(true)" title="Vérifier les modèles IA opérationnels">↻ <span class="desktop-only">Sync modèles</span></button>
+        <button class="pill-btn desktop-only" onclick="exportChatMarkdown()" title="Télécharger la discussion en Markdown (.md)">⬇ Export .md</button>
+        <button class="pill-btn mobile-only" onclick="openSettings()" title="Paramètres & Modèles" aria-label="Paramètres">⚙</button>
       </div>
     </header>
 
@@ -1604,7 +1818,7 @@
       <div class="bottom-status-bar">
         <span class="status-pill" id="statusText">Prêt</span>
         <span id="usagePill" style="font-size:0.74rem; color:var(--text-muted); display:none;" title="Tokens consommés dans la session">🪙 0 tok</span>
-        <span>Entrée pour envoyer · Maj+Entrée pour nouvelle ligne</span>
+        <span class="desktop-only">Entrée pour envoyer · Maj+Entrée pour nouvelle ligne</span>
       </div>
     </div>
   </main>
@@ -1981,7 +2195,22 @@
       const cur = document.documentElement.getAttribute("data-theme");
       const next = cur === "light" ? "dark" : "light";
       document.documentElement.setAttribute("data-theme", next);
-      localStorage.setItem("aegis_theme", next);
+      localStorage.setItem("vexcore_theme", next);
+    }
+
+    function toggleMobileDrawer() {
+      const aside = document.getElementById("sidebarDrawer");
+      const bd = document.getElementById("mobileDrawerBackdrop");
+      if (!aside || !bd) return;
+      const open = !aside.classList.contains("drawer-open");
+      aside.classList.toggle("drawer-open", open);
+      bd.classList.toggle("open", open);
+    }
+    function closeMobileDrawer() {
+      const aside = document.getElementById("sidebarDrawer");
+      const bd = document.getElementById("mobileDrawerBackdrop");
+      if (aside) aside.classList.remove("drawer-open");
+      if (bd) bd.classList.remove("open");
     }
 
     const VEXCORE_TOKEN = document.querySelector('meta[name="vexcore-token"]')?.getAttribute("content") || "";

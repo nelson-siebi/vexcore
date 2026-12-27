@@ -1,0 +1,15 @@
+.git/
+.github/
+.env*
+.venv/
+venv/
+.vexcore/
+.aegis_history/
+config.json
+mcp_servers.json
+__pycache__/
+*.pyc
+.cache/
+tests/
+colab/
+kaggle/

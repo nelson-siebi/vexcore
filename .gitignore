@@ -11,6 +11,8 @@ mcp_servers.json
 *.log
 .aegis_history/
 .vexcore/
+vendor/
+.firebaserc
 
 # OS
 .DS_Store
