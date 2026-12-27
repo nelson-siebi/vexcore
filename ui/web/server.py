@@ -1,21 +1,25 @@
-"""FastAPI + WebSocket backend for Aegis Agent Web UI."""
+"""FastAPI + WebSocket backend for VexCore Web UI."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import ipaddress
 import json
 import mimetypes
 import os
 import platform
 import re
+import secrets
+import socket
 import string
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
-from fastapi import FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
@@ -28,12 +32,82 @@ from core.versioning import VersionManager
 STATIC_HTML = Path(__file__).resolve().parent / "index.html"
 LOGO_PATH = Path(__file__).resolve().parent / "assets" / "vexcore-logo.jpg"
 
+_SENSITIVE_FILENAMES = {
+    "config.json",
+    "mcp_servers.json",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "authorized_keys",
+    "shadow",
+    "passwd",
+}
+_SENSITIVE_DIR_PARTS = {".ssh", ".gnupg", ".aws", ".kube"}
+_SENSITIVE_EXTENSIONS = {".pem", ".key", ".p12", ".pfx", ".jks"}
+_BLOCKED_SSRF_HOSTS = {
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "169.254.169.254",
+    "0.0.0.0",
+}
+
+
+def _is_sensitive_path(path: Path) -> bool:
+    name_low = path.name.lower()
+    if name_low in _SENSITIVE_FILENAMES or name_low == ".env" or name_low.startswith(".env."):
+        return True
+    if path.suffix.lower() in _SENSITIVE_EXTENSIONS:
+        return True
+    if any(part.lower() in _SENSITIVE_DIR_PARTS for part in path.parts):
+        return True
+    return False
+
+
+def _validate_model_fetch_url(base_url: str) -> str | None:
+    """Validates an LLM provider base URL against SSRF (blocks metadata/link-local/non-HTTP)."""
+    parsed = urlparse(base_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return "URL invalide : seuls les schémas http:// et https:// avec un hôte valide sont autorisés."
+    host = parsed.hostname.strip().lower()
+    if host in _BLOCKED_SSRF_HOSTS or host.endswith(".internal"):
+        return f"Hôte bloqué par la protection SSRF : {host}"
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            return f"Adresse IP bloquée par la protection SSRF : {host}"
+    except ValueError:
+        # Hostname: resolve best-effort to block DNS pointing to link-local/metadata IPs
+        try:
+            infos = socket.getaddrinfo(host, None)
+            for info in infos:
+                addr = info[4][0]
+                ip = ipaddress.ip_address(addr)
+                if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+                    return f"Résolution DNS bloquée par la protection SSRF ({host} -> {addr})."
+        except Exception:
+            pass
+    return None
+
+
+def _is_allowed_ws_origin(ws: WebSocket) -> bool:
+    origin = ws.headers.get("origin")
+    if not origin:
+        return True
+    parsed_origin = urlparse(origin)
+    origin_host = (parsed_origin.hostname or "").lower()
+    req_host = (ws.headers.get("host") or "").split(":")[0].lower()
+    allowed = {"localhost", "127.0.0.1", "::1"}
+    if req_host:
+        allowed.add(req_host)
+    return origin_host in allowed
+
 
 class ProfileUpdateRequest(BaseModel):
     name: str
     label: str | None = None
     base_url: str
-    api_key: str
+    api_key: str = ""
     model: str
     temperature: float = 0.2
     supports_vision: bool = False
@@ -47,13 +121,30 @@ class SettingsUpdateRequest(BaseModel):
     workspace_dir: str | None = None
 
 
-def create_app(config: ConfigManager) -> FastAPI:
+def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
     app = FastAPI(title="VexCore Web UI")
+    token = auth_token or os.environ.get("VEXCORE_WEB_TOKEN") or secrets.token_urlsafe(32)
+    app.state.auth_token = token
     health_cache: dict[str, Any] = {"ts": 0.0, "data": None}
 
+    @app.middleware("http")
+    async def security_middleware(request: Request, call_next: Any) -> Any:
+        if request.url.path.startswith("/api/"):
+            supplied = request.headers.get("x-vexcore-token") or request.query_params.get("token") or ""
+            if not supplied or not secrets.compare_digest(supplied, token):
+                return JSONResponse(
+                    {"error": "Accès non autorisé : jeton de session VexCore manquant ou invalide."},
+                    status_code=401,
+                )
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        return response
+
     @app.get("/", response_class=HTMLResponse)
-    async def index() -> str:
-        return STATIC_HTML.read_text(encoding="utf-8")
+    async def index() -> HTMLResponse:
+        html_text = STATIC_HTML.read_text(encoding="utf-8").replace("__VEXCORE_TOKEN__", token)
+        return HTMLResponse(content=html_text, headers={"Cache-Control": "no-store"})
 
     @app.get("/assets/vexcore-logo.jpg")
     async def get_logo() -> FileResponse:
@@ -78,12 +169,14 @@ def create_app(config: ConfigManager) -> FastAPI:
 
     @app.post("/api/profiles")
     async def upsert_profile(req: ProfileUpdateRequest) -> JSONResponse:
+        existing = config.data.get("profiles", {}).get(req.name, {})
+        resolved_key = req.api_key.strip() or str(existing.get("api_key", "")).strip() or "none"
         config.upsert_profile(
             req.name,
             {
                 "label": req.label or req.name,
                 "base_url": req.base_url,
-                "api_key": req.api_key,
+                "api_key": resolved_key,
                 "model": req.model,
                 "temperature": req.temperature,
                 "supports_vision": req.supports_vision,
@@ -106,6 +199,27 @@ def create_app(config: ConfigManager) -> FastAPI:
 
     @app.post("/api/mcp")
     async def save_mcp(payload: dict[str, Any]) -> JSONResponse:
+        servers = payload.get("mcpServers")
+        if not isinstance(servers, dict):
+            return JSONResponse({"error": "Format invalide : 'mcpServers' doit être un objet JSON."}, status_code=400)
+        for srv_name, cfg in servers.items():
+            if not isinstance(cfg, dict):
+                return JSONResponse(
+                    {"error": f"Serveur MCP '{srv_name}' invalide : objet JSON attendu."},
+                    status_code=400,
+                )
+            has_cmd = isinstance(cfg.get("command"), str) and bool(cfg["command"].strip())
+            has_url = isinstance(cfg.get("url"), str) and cfg["url"].strip().startswith(("http://", "https://"))
+            if not has_cmd and not has_url:
+                return JSONResponse(
+                    {"error": f"Serveur MCP '{srv_name}' invalide : 'command' (stdio) ou 'url' (http/https) requis."},
+                    status_code=400,
+                )
+            if "args" in cfg and not isinstance(cfg["args"], list):
+                return JSONResponse(
+                    {"error": f"Serveur MCP '{srv_name}' invalide : 'args' doit être une liste."},
+                    status_code=400,
+                )
         MCP_CONFIG_PATH.write_text(
             json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
         )
@@ -113,10 +227,16 @@ def create_app(config: ConfigManager) -> FastAPI:
 
     @app.post("/api/models/fetch")
     async def fetch_provider_models(payload: dict[str, Any]) -> JSONResponse:
-        base_url = str(payload.get("base_url", "")).rstrip("/")
+        base_url = str(payload.get("base_url", "")).strip().rstrip("/")
         api_key = str(payload.get("api_key", "")).strip()
+        profile_name = str(payload.get("profile_name", "")).strip()
+        if not api_key and profile_name:
+            api_key = str(config.data.get("profiles", {}).get(profile_name, {}).get("api_key", "")).strip()
         if not base_url:
             return JSONResponse({"error": "Base URL requise."}, status_code=400)
+        ssrf_err = _validate_model_fetch_url(base_url)
+        if ssrf_err:
+            return JSONResponse({"error": ssrf_err}, status_code=400)
         headers = {}
         if api_key and api_key != "none":
             headers["Authorization"] = f"Bearer {api_key}"
@@ -183,16 +303,31 @@ def create_app(config: ConfigManager) -> FastAPI:
     async def api_list_skills() -> JSONResponse:
         return JSONResponse({"skills": discover_skills()})
 
+    def _allowed_file_roots() -> list[Path]:
+        return [
+            config.workspace_dir.resolve(),
+            (ROOT_DIR / ".vexcore" / "artifacts").resolve(),
+            (ROOT_DIR / ".vexcore" / "uploads").resolve(),
+        ]
+
     def _resolve_readable_file(path: str) -> Path | None:
         raw = Path(path)
-        candidates = [raw] if raw.is_absolute() else [
-            (config.workspace_dir / raw).resolve(),
-            (ROOT_DIR / raw).resolve(),
-            (ROOT_DIR / ".vexcore" / "artifacts" / raw.name).resolve(),
-            (ROOT_DIR / ".vexcore" / "uploads" / raw.name).resolve(),
-        ]
+        allowed_roots = _allowed_file_roots()
+        candidates = (
+            [raw.resolve()]
+            if raw.is_absolute()
+            else [
+                (config.workspace_dir / raw).resolve(),
+                (ROOT_DIR / ".vexcore" / "artifacts" / raw.name).resolve(),
+                (ROOT_DIR / ".vexcore" / "uploads" / raw.name).resolve(),
+            ]
+        )
         for c in candidates:
-            if c.exists() and c.is_file():
+            if not c.exists() or not c.is_file():
+                continue
+            if _is_sensitive_path(c):
+                continue
+            if any(c.is_relative_to(root) for root in allowed_roots):
                 return c
         return None
 
@@ -200,7 +335,10 @@ def create_app(config: ConfigManager) -> FastAPI:
     async def read_workspace_file(path: str) -> JSONResponse:
         p = _resolve_readable_file(path)
         if not p:
-            return JSONResponse({"error": f"Fichier introuvable : {path}"}, status_code=404)
+            return JSONResponse(
+                {"error": f"Fichier introuvable ou hors périmètre autorisé : {path}"},
+                status_code=404,
+            )
         ext = p.suffix.lower()
         is_binary = ext in {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".docx", ".pptx", ".xlsx", ".zip"}
         content = "" if is_binary else p.read_text(encoding="utf-8", errors="replace")[:80000]
@@ -219,7 +357,10 @@ def create_app(config: ConfigManager) -> FastAPI:
     async def read_workspace_file_raw(path: str) -> Any:
         p = _resolve_readable_file(path)
         if not p:
-            return JSONResponse({"error": f"Fichier introuvable : {path}"}, status_code=404)
+            return JSONResponse(
+                {"error": f"Fichier introuvable ou hors périmètre autorisé : {path}"},
+                status_code=404,
+            )
         mime = mimetypes.guess_type(str(p))[0] or "application/octet-stream"
         return FileResponse(p, media_type=mime, filename=p.name)
 
@@ -254,11 +395,15 @@ def create_app(config: ConfigManager) -> FastAPI:
 
     @app.post("/api/fs/mkdir")
     async def create_folder(payload: dict[str, Any]) -> JSONResponse:
-        parent = Path(str(payload.get("parent", config.workspace_dir)))
+        parent = Path(str(payload.get("parent", config.workspace_dir))).resolve()
         name = str(payload.get("name", "")).strip()
-        if not name or any(c in name for c in '<>:"/\\|?*'):
+        if not parent.exists() or not parent.is_dir():
+            return JSONResponse({"error": "Dossier parent introuvable."}, status_code=400)
+        if not name or name in {".", ".."} or any(c in name for c in '<>:"/\\|?*'):
             return JSONResponse({"error": "Nom de dossier invalide."}, status_code=400)
         new_dir = (parent / name).resolve()
+        if new_dir.parent != parent:
+            return JSONResponse({"error": "Chemin de dossier non autorisé."}, status_code=400)
         try:
             new_dir.mkdir(parents=True, exist_ok=True)
         except Exception as exc:
@@ -349,6 +494,13 @@ def create_app(config: ConfigManager) -> FastAPI:
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:
+        if not _is_allowed_ws_origin(ws):
+            await ws.close(code=4403)
+            return
+        supplied = ws.query_params.get("token") or ws.headers.get("x-vexcore-token") or ""
+        if not supplied or not secrets.compare_digest(supplied, token):
+            await ws.close(code=4401)
+            return
         await ws.accept()
         sm = SessionManager()
         current_session: dict[str, Any] | None = None

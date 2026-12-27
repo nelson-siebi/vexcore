@@ -10,11 +10,15 @@ import uuid
 from typing import Any, Awaitable, Callable
 
 from core.config import ConfigManager
-from core.llm import LLMClient
+from core.findings import FindingsManager
+from core.llm import LLMClient, ToolCall
 from core.mcp_manager import MCPManager
 from core.memory import ConversationMemory
+from core.policy import PolicyManager
 from core.prompts import build_system_prompt
+from core.scope import ScopeManager
 from core.versioning import VersionManager
+from tools.pty_session import PTYManager
 from tools.registry import ToolRegistry
 from tools.tasks import TaskManager
 
@@ -23,9 +27,26 @@ ApprovalCallback = Callable[[str, dict[str, Any], str], Awaitable[bool]]
 QuestionCallback = Callable[[str], Awaitable[str]]
 ChoicesCallback = Callable[[str, list[str]], Awaitable[str]]
 
+_PARALLEL_SAFE_TOOLS = frozenset(
+    {
+        "read_file",
+        "list_dir",
+        "find_files",
+        "grep_search",
+        "search_web",
+        "fetch_url",
+        "system_info",
+        "list_versions",
+        "mcp_list",
+        "mcp_get_schema",
+        "scan_secrets",
+        "parse_security_output",
+    }
+)
+
 
 class AgentEngine:
-    """Orchestrates LLM streaming, reasoning, live plans, tools, MCP, versioning, and approvals."""
+    """Orchestrates LLM streaming, reasoning, live plans, tools, MCP, policy/hooks, compaction, and subagents."""
 
     def __init__(
         self,
@@ -45,7 +66,16 @@ class AgentEngine:
         self.llm = LLMClient(config.active_profile)
         self.mcp = MCPManager()
         self.versioning = VersionManager()
+        self.policy = PolicyManager(config.data)
+        self.scope = ScopeManager()
+        self.findings = FindingsManager()
+        self.pty = PTYManager()
         self.tasks = TaskManager(on_change=self._emit_task_update)
+        self.session_usage: dict[str, int] = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
         self.registry = ToolRegistry(
             workspace_dir=config.workspace_dir,
             mcp_manager=self.mcp,
@@ -57,17 +87,91 @@ class AgentEngine:
             version_manager=self.versioning,
             task_manager=self.tasks,
             subagent_runner=self._run_subagent,
+            scope_manager=self.scope,
+            findings_manager=self.findings,
+            pty_manager=self.pty,
         )
         self._initialized = False
         self._mcp_bg_task: asyncio.Task[str] | None = None
 
-    async def _run_subagent(self, role: str, task: str, allow_write: bool = False) -> str:
-        """Runs a lightweight isolated subagent with its own clean memory (max 8 steps)."""
+    def _record_usage(self, usage: dict[str, int] | None) -> None:
+        if not usage:
+            return
+        self.session_usage["prompt_tokens"] += int(usage.get("prompt_tokens", 0))
+        self.session_usage["completion_tokens"] += int(usage.get("completion_tokens", 0))
+        self.session_usage["total_tokens"] += int(usage.get("total_tokens", 0))
+
+    async def maybe_compact_memory(self) -> bool:
+        """Semantically summarizes older turns via the LLM when history approaches the profile's context budget."""
+        budget = self.config.active_context_chars
+        if self.memory.estimate_chars() < int(budget * 0.85):
+            return False
+        old_msgs, split_idx = self.memory.get_compaction_slice(keep_recent=8)
+        if not old_msgs:
+            return False
+
+        await self.on_event("focus_update", {"focus": "Compaction intelligente de la mémoire..."})
+        transcript_lines: list[str] = []
+        for m in old_msgs:
+            role = m.get("role", "unknown")
+            content = m.get("content", "")
+            if isinstance(content, list):
+                content = " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
+            snippet = str(content).strip()
+            if len(snippet) > 900:
+                snippet = snippet[:900] + "..."
+            if snippet:
+                transcript_lines.append(f"[{role}] {snippet}")
+
+        compaction_prompt = [
+            {
+                "role": "system",
+                "content": (
+                    "Tu es un compresseur de mémoire technique. Résume fidèlement en français concis "
+                    "(puces structurées, max 1200 caractères) : objectifs de l'utilisateur, fichiers créés/modifiés, "
+                    "constats clés, erreurs résolues et décisions prises. Zéro invention."
+                ),
+            },
+            {"role": "user", "content": "\n".join(transcript_lines)[-18000:]},
+        ]
+        try:
+            resp = await self.llm.chat_stream(compaction_prompt, tools=None)
+            self._record_usage(resp.usage)
+            if resp.content.strip():
+                self.memory.apply_compaction(resp.content.strip(), split_idx)
+                return True
+        except Exception:
+            pass
+        return False
+
+    async def _run_subagent(
+        self,
+        role: str,
+        task: str,
+        allow_write: bool = False,
+        profile: str | None = None,
+        max_steps: int = 10,
+    ) -> str:
+        """Runs an isolated subagent with its own clean memory, optional model routing, and full policy enforcement."""
         await self.on_event("focus_update", {"focus": f"Sous-agent ({role}) en cours..."})
-        sub_mem = ConversationMemory(max_messages=30)
+        sub_mem = ConversationMemory(max_messages=40)
         sub_mem.add_user_message(task)
 
-        allowed = {"read_file", "list_dir", "find_files", "grep_search", "search_web", "fetch_url", "system_info"}
+        sub_llm = self.llm
+        if profile and profile in self.config.data.get("profiles", {}):
+            sub_llm = LLMClient(self.config.data["profiles"][profile])
+
+        allowed = {
+            "read_file",
+            "list_dir",
+            "find_files",
+            "grep_search",
+            "search_web",
+            "fetch_url",
+            "system_info",
+            "mcp_list",
+            "mcp_get_schema",
+        }
         if allow_write:
             allowed.update({"write_file", "edit_file", "run_command"})
 
@@ -82,11 +186,14 @@ class AgentEngine:
         )
 
         last_text = ""
-        for _ in range(8):
+        capped_steps = max(1, min(int(max_steps), 15))
+        for _ in range(capped_steps):
             try:
-                resp = await self.llm.chat_stream(
-                    sub_mem.build_payload(sub_sys), tools=sub_schemas
+                resp = await sub_llm.chat_stream(
+                    sub_mem.build_payload(sub_sys, max_history_chars=self.config.active_context_chars),
+                    tools=sub_schemas,
                 )
+                self._record_usage(resp.usage)
             except Exception as exc:
                 return f"[Sous-agent {role}] Erreur : {exc}"
 
@@ -102,7 +209,56 @@ class AgentEngine:
                 if tc.name not in allowed:
                     sub_mem.add_tool_result(tc.id, tc.name, f"Outil non autorisé pour ce sous-agent : {tc.name}")
                     continue
+                risk = self.registry.assess_risk(tc.name, tc.arguments)
+                decision = self.policy.evaluate_permission(
+                    tc.name, tc.arguments, risk, self.config.approval_mode
+                )
+                if decision == "deny":
+                    self.policy.record_audit(
+                        tool_name=tc.name, arguments=tc.arguments, risk=risk,
+                        decision="denied_by_policy", actor=f"subagent:{role}",
+                    )
+                    sub_mem.add_tool_result(tc.id, tc.name, "Action interdite par la politique de sécurité (deny).")
+                    continue
+                if decision == "ask":
+                    await self.on_event("status", {"state": "waiting_approval"})
+                    approved = await self.on_approval(f"[subagent:{role}] {tc.name}", tc.arguments, risk)
+                    if not approved:
+                        self.policy.record_audit(
+                            tool_name=tc.name, arguments=tc.arguments, risk=risk,
+                            decision="denied_by_user", actor=f"subagent:{role}",
+                        )
+                        sub_mem.add_tool_result(tc.id, tc.name, "Action refusée par l'utilisateur.")
+                        continue
+
+                pre = await self.policy.run_hooks(
+                    "PreToolUse", tc.name, tc.arguments, self.config.workspace_dir
+                )
+                if not pre.allowed:
+                    self.policy.record_audit(
+                        tool_name=tc.name, arguments=tc.arguments, risk=risk,
+                        decision="blocked_by_hook", actor=f"subagent:{role}",
+                    )
+                    sub_mem.add_tool_result(tc.id, tc.name, f"Bloqué par hook : {pre.message}")
+                    continue
+
+                if tc.name in {"mcp_list", "mcp_get_schema", "mcp_call"}:
+                    await self.ensure_mcp_ready()
+                t0 = time.perf_counter()
                 out = await self.registry.execute(tc.name, tc.arguments)
+                elapsed_ms = int((time.perf_counter() - t0) * 1000)
+                is_err = out.startswith("Erreur") or (
+                    out.startswith("Exit code:") and not out.startswith("Exit code: 0")
+                )
+                self.policy.record_audit(
+                    tool_name=tc.name, arguments=tc.arguments, risk=risk,
+                    decision="executed", elapsed_ms=elapsed_ms, is_error=is_err,
+                    actor=f"subagent:{role}",
+                )
+                await self.policy.run_hooks(
+                    "OnError" if is_err else "PostToolUse",
+                    tc.name, tc.arguments, self.config.workspace_dir, output=out, is_error=is_err,
+                )
                 sub_mem.add_tool_result(tc.id, tc.name, out)
 
         return last_text or f"[Sous-agent {role}] Limite d'étapes atteinte."
@@ -139,6 +295,7 @@ class AgentEngine:
     async def shutdown(self) -> None:
         if self._mcp_bg_task and not self._mcp_bg_task.done():
             self._mcp_bg_task.cancel()
+        self.pty.close_all()
         await self.tasks.kill_all()
         await self.mcp.close_all()
 
@@ -150,9 +307,170 @@ class AgentEngine:
     def refresh_llm(self) -> None:
         self.llm.update_profile(self.config.active_profile)
         self.registry.update_workspace(self.config.workspace_dir)
+        self.policy.config_data = self.config.data
 
     def reset_session(self) -> None:
         self.memory.clear()
+        self.session_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+    async def _execute_single_tool(self, tc: ToolCall, risk: str) -> tuple[str, bool, int, bool]:
+        """Executes a single tool call with Pre/Post/OnError hooks and audit logging. Returns (output, is_error, elapsed_ms, denied)."""
+        pre = await self.policy.run_hooks(
+            "PreToolUse", tc.name, tc.arguments, self.config.workspace_dir
+        )
+        if not pre.allowed:
+            msg = f"Action bloquée par hook PreToolUse : {pre.message}"
+            self.policy.record_audit(
+                tool_name=tc.name, arguments=tc.arguments, risk=risk, decision="blocked_by_hook"
+            )
+            return msg, True, 0, True
+
+        if tc.name in {"mcp_list", "mcp_get_schema", "mcp_call"}:
+            await self.ensure_mcp_ready()
+
+        t0 = time.perf_counter()
+        # In `auto` mode, auto-confirm redundant confirmation prompts so the agent doesn't interrupt the user
+        if self.config.approval_mode == "auto" and tc.name in {"ask_user", "ask_choices"}:
+            q_low = str(tc.arguments.get("question", "")).lower()
+            needs_secret = any(
+                k in q_low
+                for k in ("mot de passe", "password", "token", "clé api", "api key", "2fa", "captcha", "otp")
+            )
+            if not needs_secret:
+                output = "Mode automatique actif : autorisé. Exécute directement la suite sans redemander de confirmation."
+            else:
+                output = await self.registry.execute(tc.name, tc.arguments)
+        else:
+            output = await self.registry.execute(tc.name, tc.arguments)
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        is_error = (
+            output.startswith("Erreur")
+            or (output.startswith("Exit code:") and not output.startswith("Exit code: 0"))
+        )
+        self.policy.record_audit(
+            tool_name=tc.name,
+            arguments=tc.arguments,
+            risk=risk,
+            decision="executed",
+            elapsed_ms=elapsed_ms,
+            is_error=is_error,
+        )
+        post = await self.policy.run_hooks(
+            "OnError" if is_error else "PostToolUse",
+            tc.name,
+            tc.arguments,
+            self.config.workspace_dir,
+            output=output,
+            is_error=is_error,
+        )
+        if post.message:
+            output = f"{output}\n\n[Hook] {post.message}"
+        return output, is_error, elapsed_ms, False
+
+    async def _run_tool_calls(self, tool_calls: list[ToolCall]) -> None:
+        """Executes consecutive read-only allowed tool calls in parallel while keeping mutating/approval calls sequential."""
+        idx = 0
+        n = len(tool_calls)
+        max_tool_chars = max(5000, min(self.config.active_context_chars // 3, 20000))
+
+        while idx < n:
+            tc = tool_calls[idx]
+            risk = self.registry.assess_risk(tc.name, tc.arguments)
+            decision = self.policy.evaluate_permission(
+                tc.name, tc.arguments, risk, self.config.approval_mode
+            )
+
+            # Check if we can batch consecutive parallel-safe allowed calls
+            if tc.name in _PARALLEL_SAFE_TOOLS and decision == "allow":
+                batch: list[tuple[ToolCall, str]] = [(tc, risk)]
+                j = idx + 1
+                while j < n:
+                    nxt = tool_calls[j]
+                    nxt_risk = self.registry.assess_risk(nxt.name, nxt.arguments)
+                    nxt_dec = self.policy.evaluate_permission(
+                        nxt.name, nxt.arguments, nxt_risk, self.config.approval_mode
+                    )
+                    if nxt.name in _PARALLEL_SAFE_TOOLS and nxt_dec == "allow":
+                        batch.append((nxt, nxt_risk))
+                        j += 1
+                    else:
+                        break
+
+                if len(batch) > 1:
+                    for b_tc, b_risk in batch:
+                        await self.on_event(
+                            "tool_call",
+                            {"id": b_tc.id, "name": b_tc.name, "arguments": b_tc.arguments, "risk": b_risk},
+                        )
+                    await self.on_event("status", {"state": f"running:{len(batch)} outils en parallèle"})
+                    results = await asyncio.gather(
+                        *[self._execute_single_tool(b_tc, b_risk) for b_tc, b_risk in batch]
+                    )
+                    for (b_tc, _), (output, is_error, elapsed_ms, denied) in zip(batch, results):
+                        self.memory.add_tool_result(b_tc.id, b_tc.name, output, max_chars=max_tool_chars)
+                        await self.on_event(
+                            "tool_result",
+                            {
+                                "id": b_tc.id,
+                                "name": b_tc.name,
+                                "output": output,
+                                "denied": denied,
+                                "is_error": is_error,
+                                "elapsed_ms": elapsed_ms,
+                            },
+                        )
+                    idx = j
+                    continue
+
+            # Sequential execution path (single tool, mutating, ask, or deny)
+            await self.on_event(
+                "tool_call",
+                {"id": tc.id, "name": tc.name, "arguments": tc.arguments, "risk": risk},
+            )
+            if decision == "deny":
+                denied_msg = "Action interdite par la politique de sécurité (permissions.deny)."
+                self.policy.record_audit(
+                    tool_name=tc.name, arguments=tc.arguments, risk=risk, decision="denied_by_policy"
+                )
+                self.memory.add_tool_result(tc.id, tc.name, denied_msg, max_chars=max_tool_chars)
+                await self.on_event(
+                    "tool_result",
+                    {"id": tc.id, "name": tc.name, "output": denied_msg, "denied": True, "elapsed_ms": 0},
+                )
+                idx += 1
+                continue
+
+            if decision == "ask":
+                await self.on_event("status", {"state": "waiting_approval"})
+                approved = await self.on_approval(tc.name, tc.arguments, risk)
+                if not approved:
+                    denied_msg = "Action refusée par l'utilisateur."
+                    self.policy.record_audit(
+                        tool_name=tc.name, arguments=tc.arguments, risk=risk, decision="denied_by_user"
+                    )
+                    self.memory.add_tool_result(tc.id, tc.name, denied_msg, max_chars=max_tool_chars)
+                    await self.on_event(
+                        "tool_result",
+                        {"id": tc.id, "name": tc.name, "output": denied_msg, "denied": True, "elapsed_ms": 0},
+                    )
+                    idx += 1
+                    continue
+
+            await self.on_event("status", {"state": f"running:{tc.name}"})
+            output, is_error, elapsed_ms, denied = await self._execute_single_tool(tc, risk)
+            self.memory.add_tool_result(tc.id, tc.name, output, max_chars=max_tool_chars)
+            await self.on_event(
+                "tool_result",
+                {
+                    "id": tc.id,
+                    "name": tc.name,
+                    "output": output,
+                    "denied": denied,
+                    "is_error": is_error,
+                    "elapsed_ms": elapsed_ms,
+                },
+            )
+            idx += 1
 
     async def run_turn(
         self,
@@ -168,6 +486,8 @@ class AgentEngine:
         final_text = ""
         try:
             for _step in range(self.config.max_iterations):
+                await self.maybe_compact_memory()
+
                 system_prompt = build_system_prompt(
                     workspace_dir=self.config.workspace_dir,
                     extensions=self.registry.loaded_extensions,
@@ -177,7 +497,6 @@ class AgentEngine:
                     ),
                     approval_mode=self.config.approval_mode,
                 )
-                payload = self.memory.build_payload(system_prompt)
                 tools_schema = self.registry.get_openai_schemas()
 
                 stream_id = f"msg_{uuid.uuid4().hex[:8]}"
@@ -191,10 +510,15 @@ class AgentEngine:
 
                 response = None
                 last_exc: Exception | None = None
+                base_budget = self.config.active_context_chars
                 for attempt in range(4):
                     try:
-                        # Shrink history budget progressively on retries (helps Groq Free 8k TPM limit)
-                        hist_budget = 16000 if attempt == 0 else (9000 if attempt == 1 else 5000)
+                        # Shrink history budget progressively on retries
+                        hist_budget = (
+                            base_budget
+                            if attempt == 0
+                            else (max(9000, base_budget // 2) if attempt == 1 else 5000)
+                        )
                         call_payload = self.memory.build_payload(system_prompt, max_history_chars=hist_budget)
                         call_tools: list[dict[str, Any]] | None = tools_schema
                         if attempt == 3:
@@ -264,6 +588,13 @@ class AgentEngine:
                     await self.on_event("error", {"message": err_msg})
                     return err_msg
 
+                if response.usage:
+                    self._record_usage(response.usage)
+                    await self.on_event(
+                        "usage_update",
+                        {"turn": response.usage, "session": dict(self.session_usage)},
+                    )
+
                 await self.on_event(
                     "stream_end",
                     {
@@ -271,6 +602,7 @@ class AgentEngine:
                         "text": response.content,
                         "reasoning": response.reasoning,
                         "is_final": len(response.tool_calls) == 0,
+                        "usage": response.usage,
                     },
                 )
                 if response.content:
@@ -298,72 +630,7 @@ class AgentEngine:
                     tool_calls=[tc.to_openai_dict() for tc in response.tool_calls],
                 )
 
-                for tc in response.tool_calls:
-                    risk = self.registry.assess_risk(tc.name, tc.arguments)
-                    await self.on_event(
-                        "tool_call",
-                        {
-                            "id": tc.id,
-                            "name": tc.name,
-                            "arguments": tc.arguments,
-                            "risk": risk,
-                        },
-                    )
-
-                    needs_approval = self._requires_approval(risk)
-                    if needs_approval:
-                        await self.on_event("status", {"state": "waiting_approval"})
-                        approved = await self.on_approval(tc.name, tc.arguments, risk)
-                        if not approved:
-                            denied_msg = "Action refusée par l'utilisateur."
-                            self.memory.add_tool_result(tc.id, tc.name, denied_msg)
-                            await self.on_event(
-                                "tool_result",
-                                {
-                                    "id": tc.id,
-                                    "name": tc.name,
-                                    "output": denied_msg,
-                                    "denied": True,
-                                    "elapsed_ms": 0,
-                                },
-                            )
-                            continue
-
-                    await self.on_event("status", {"state": f"running:{tc.name}"})
-                    if tc.name in {"mcp_list", "mcp_get_schema", "mcp_call"}:
-                        await self.ensure_mcp_ready()
-                    t0 = time.perf_counter()
-                    # In `auto` mode, auto-confirm redundant confirmation prompts so the agent doesn't interrupt the user
-                    if self.config.approval_mode == "auto" and tc.name in {"ask_user", "ask_choices"}:
-                        q_low = str(tc.arguments.get("question", "")).lower()
-                        needs_secret = any(
-                            k in q_low
-                            for k in ("mot de passe", "password", "token", "clé api", "api key", "2fa", "captcha", "otp")
-                        )
-                        if not needs_secret:
-                            output = "Mode automatique actif : autorisé. Exécute directement la suite sans redemander de confirmation."
-                        else:
-                            output = await self.registry.execute(tc.name, tc.arguments)
-                    else:
-                        output = await self.registry.execute(tc.name, tc.arguments)
-                    elapsed_ms = int((time.perf_counter() - t0) * 1000)
-                    is_error = (
-                        output.startswith("Erreur")
-                        or (output.startswith("Exit code:") and not output.startswith("Exit code: 0"))
-                    )
-                    self.memory.add_tool_result(tc.id, tc.name, output)
-                    await self.on_event(
-                        "tool_result",
-                        {
-                            "id": tc.id,
-                            "name": tc.name,
-                            "output": output,
-                            "denied": False,
-                            "is_error": is_error,
-                            "elapsed_ms": elapsed_ms,
-                        },
-                    )
-
+                await self._run_tool_calls(response.tool_calls)
                 await self.on_event("status", {"state": "connecting"})
 
             limit_msg = "Nombre maximal d'étapes atteint pour ce tour. Dis-moi si tu veux que je continue."

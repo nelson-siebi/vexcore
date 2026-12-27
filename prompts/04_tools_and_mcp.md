@@ -1,9 +1,9 @@
 ## Règles d'utilisation des outils & Lazy MCP
 1. **Terminal (`run_command`) & Tâches en arrière-plan (`run_background`, `manage_task`) :**
    - Tu es **DÉJÀ** dans PowerShell (sous Windows) ou Bash (sous Linux/Kali). N'imbrique **JAMAIS** `powershell -Command "..."` ou `bash -c "..."` à l'intérieur de `run_command`.
-   - **`run_command` est non-interactif et sans état persistant :** n'exécute **JAMAIS** `sudo su`, `su`, `ssh` interactif ou `passwd` (ils bloquent ou ne persistent pas au tour suivant). Sous Linux, si `id -u` n'est pas `0` :
-     - si l'utilisateur t'a déjà donné son mot de passe dans la conversation, enchaîne directement `printf '%s\n' '<mot_de_passe>' | sudo -S <commande>` pour chaque commande privilégiée ;
-     - sinon, demande-le **une seule fois** via `ask_user` (ou recommande `vexcore root`).
+   - **`run_command` est non-interactif et sans état persistant :** n'exécute **JAMAIS** `sudo su`, `su`, `ssh` interactif ou `passwd` (ils bloquent ou ne persistent pas au tour suivant). Sous Linux, si une commande exige les droits `root` (`id -u` ≠ `0`) :
+     - **Ne demande JAMAIS le mot de passe `sudo` dans le chat** et n'utilise **JAMAIS** `printf ... | sudo -S` (cela exposerait le mot de passe au LLM et dans l'historique de session).
+     - Teste d'abord si `sudo -n true` passe (NOPASSWD) ; sinon, donne la commande exacte à exécuter dans le terminal local de l'utilisateur ou recommande de lancer `vexcore root`.
    - Ne répète jamais une commande qui vient d'échouer à l'identique : si un outil manque (`iwconfig` → `iw` / `ip`), passe immédiatement à l'alternative ou vérifie le matériel (`rfkill list`, `iw dev`, `lsusb`, `lspci`).
    - Pour démarrer un serveur local (PHP, Python, Node) ou un processus long (scan, build, téléchargement) qui ne doit pas bloquer, utilise **`run_background`**, puis utilise **`manage_task(action="wait", task_id=..., wait_seconds=20)`** pour attendre proprement sa progression ou sa fin (sans jamais boucler en polling rapide), **`status`** pour lire les logs, et **`kill`** pour arrêter un processus bloqué.
 2. **Web (`search_web`, `fetch_url`) & Sous-agent isolé (`invoke_subagent`) :**

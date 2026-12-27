@@ -1,4 +1,4 @@
-"""Exemple d'extension modulaire auto-chargée par Aegis Agent.
+"""Exemple d'extension modulaire auto-chargée par VexCore.
 
 Tout fichier .py placé dans le dossier `extensions/` (ne commençant pas par `_`)
 et exposant une fonction `register_tools(registry)` est automatiquement chargé au démarrage.

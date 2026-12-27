@@ -1,4 +1,4 @@
-"""Lightweight async MCP (Model Context Protocol) stdio client manager."""
+"""Async MCP (Model Context Protocol) client manager supporting stdio (with auto-reconnect) and Streamable HTTP/SSE."""
 
 from __future__ import annotations
 
@@ -8,17 +8,41 @@ import os
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from core.config import MCP_CONFIG_PATH
 
 
-class StdioMCPConnection:
-    """Manages a single stdio MCP server process via JSON-RPC 2.0."""
+def _format_mcp_content(resp: dict[str, Any]) -> str:
+    content_blocks = resp.get("content", [])
+    parts: list[str] = []
+    for block in content_blocks:
+        if isinstance(block, dict):
+            if block.get("type") == "text":
+                parts.append(str(block.get("text", "")))
+            else:
+                parts.append(json.dumps(block, ensure_ascii=False))
+        else:
+            parts.append(str(block))
+    return "\n".join(parts) if parts else json.dumps(resp, ensure_ascii=False)
 
-    def __init__(self, name: str, command: str, args: list[str], env: dict[str, str] | None = None) -> None:
+
+class StdioMCPConnection:
+    """Manages a single stdio MCP server process via JSON-RPC 2.0 with transparent auto-reconnect."""
+
+    def __init__(
+        self,
+        name: str,
+        command: str,
+        args: list[str],
+        env: dict[str, str] | None = None,
+        timeout: float = 45.0,
+    ) -> None:
         self.name = name
         self.command = command
         self.args = args
         self.env = env or {}
+        self.timeout = max(5.0, min(float(timeout), 300.0))
         self.proc: asyncio.subprocess.Process | None = None
         self._req_id = 0
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
@@ -43,38 +67,51 @@ class StdioMCPConnection:
             {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": {"name": "aegis-agent", "version": "0.1.0"},
+                "clientInfo": {"name": "vexcore", "version": "1.0.0"},
             },
         )
         await self._notify("notifications/initialized", {})
         resp = await self._request("tools/list", {})
         self.tools = resp.get("tools", [])
 
+    async def _ensure_alive(self) -> None:
+        if self.proc is None or self.proc.returncode is not None:
+            await self.stop()
+            await self.start()
+
     async def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> str:
-        resp = await self._request(
-            "tools/call", {"name": tool_name, "arguments": arguments}
-        )
-        content_blocks = resp.get("content", [])
-        parts: list[str] = []
-        for block in content_blocks:
-            if isinstance(block, dict):
-                if block.get("type") == "text":
-                    parts.append(str(block.get("text", "")))
-                else:
-                    parts.append(json.dumps(block, ensure_ascii=False))
+        await self._ensure_alive()
+        try:
+            resp = await self._request(
+                "tools/call", {"name": tool_name, "arguments": arguments}
+            )
+        except Exception:
+            # One transparent reconnect attempt if the stdio process crashed mid-call
+            if self.proc is None or self.proc.returncode is not None:
+                await self.stop()
+                await self.start()
+                resp = await self._request(
+                    "tools/call", {"name": tool_name, "arguments": arguments}
+                )
             else:
-                parts.append(str(block))
-        return "\n".join(parts) if parts else json.dumps(resp, ensure_ascii=False)
+                raise
+        return _format_mcp_content(resp)
 
     async def stop(self) -> None:
         if self._reader_task:
             self._reader_task.cancel()
+            self._reader_task = None
+        for fut in self._pending.values():
+            if not fut.done():
+                fut.cancel()
+        self._pending.clear()
         if self.proc and self.proc.returncode is None:
             self.proc.terminate()
             try:
                 await asyncio.wait_for(self.proc.wait(), timeout=3.0)
             except asyncio.TimeoutError:
                 self.proc.kill()
+        self.proc = None
 
     async def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if not self.proc or not self.proc.stdin:
@@ -86,7 +123,7 @@ class StdioMCPConnection:
         self._pending[req_id] = fut
         self.proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
         await self.proc.stdin.drain()
-        return await asyncio.wait_for(fut, timeout=30.0)
+        return await asyncio.wait_for(fut, timeout=self.timeout)
 
     async def _notify(self, method: str, params: dict[str, Any]) -> None:
         if not self.proc or not self.proc.stdin:
@@ -114,12 +151,102 @@ class StdioMCPConnection:
                     fut.set_result(msg.get("result", {}))
 
 
+class HttpMCPConnection:
+    """Manages a remote Streamable HTTP / SSE MCP server via JSON-RPC 2.0."""
+
+    def __init__(
+        self,
+        name: str,
+        url: str,
+        headers: dict[str, str] | None = None,
+        timeout: float = 45.0,
+    ) -> None:
+        self.name = name
+        self.url = url.strip()
+        self.headers = dict(headers or {})
+        self.timeout = max(5.0, min(float(timeout), 300.0))
+        self.session_id: str | None = None
+        self._req_id = 0
+        self.tools: list[dict[str, Any]] = []
+
+    async def start(self) -> None:
+        await self._request(
+            "initialize",
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "vexcore", "version": "1.0.0"},
+            },
+        )
+        await self._notify("notifications/initialized", {})
+        resp = await self._request("tools/list", {})
+        self.tools = resp.get("tools", [])
+
+    async def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> str:
+        resp = await self._request("tools/call", {"name": tool_name, "arguments": arguments})
+        return _format_mcp_content(resp)
+
+    async def stop(self) -> None:
+        self.session_id = None
+
+    def _build_headers(self) -> dict[str, str]:
+        hdrs = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            **self.headers,
+        }
+        if self.session_id:
+            hdrs["Mcp-Session-Id"] = self.session_id
+        return hdrs
+
+    @staticmethod
+    def _parse_response(resp: httpx.Response) -> dict[str, Any]:
+        ctype = resp.headers.get("content-type", "").lower()
+        if "text/event-stream" in ctype:
+            last_json: dict[str, Any] = {}
+            for line in resp.text.splitlines():
+                if line.startswith("data:"):
+                    raw = line[5:].strip()
+                    if not raw or raw == "[DONE]":
+                        continue
+                    try:
+                        parsed = json.loads(raw)
+                        if isinstance(parsed, dict):
+                            last_json = parsed
+                    except json.JSONDecodeError:
+                        continue
+            return last_json
+        return resp.json() if resp.text.strip() else {}
+
+    async def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        self._req_id += 1
+        payload = {"jsonrpc": "2.0", "id": self._req_id, "method": method, "params": params}
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            r = await client.post(self.url, headers=self._build_headers(), json=payload)
+            r.raise_for_status()
+            sid = r.headers.get("mcp-session-id")
+            if sid:
+                self.session_id = sid
+            body = self._parse_response(r)
+        if "error" in body:
+            raise RuntimeError(str(body["error"]))
+        return body.get("result", {})
+
+    async def _notify(self, method: str, params: dict[str, Any]) -> None:
+        payload = {"jsonrpc": "2.0", "method": method, "params": params}
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                await client.post(self.url, headers=self._build_headers(), json=payload)
+        except Exception:
+            pass
+
+
 class MCPManager:
-    """Loads MCP servers from mcp_servers.json and exposes them to the ToolRegistry."""
+    """Loads stdio and HTTP/SSE MCP servers from mcp_servers.json and exposes them to the ToolRegistry."""
 
     def __init__(self, config_path: Path = MCP_CONFIG_PATH) -> None:
         self.config_path = config_path
-        self.connections: dict[str, StdioMCPConnection] = {}
+        self.connections: dict[str, StdioMCPConnection | HttpMCPConnection] = {}
         self.errors: dict[str, str] = {}
 
     async def load_all(self) -> dict[str, Any]:
@@ -134,14 +261,26 @@ class MCPManager:
 
         servers = data.get("mcpServers", {})
         for name, cfg in servers.items():
-            if cfg.get("disabled"):
+            if not isinstance(cfg, dict) or cfg.get("disabled"):
                 continue
+            timeout = float(cfg.get("timeout", 45.0))
+            url = cfg.get("url")
             cmd = cfg.get("command")
-            args = cfg.get("args", [])
-            env = cfg.get("env", {})
-            if not cmd:
+            conn: StdioMCPConnection | HttpMCPConnection | None = None
+            if isinstance(url, str) and url.strip():
+                conn = HttpMCPConnection(
+                    name, url=url.strip(), headers=cfg.get("headers"), timeout=timeout
+                )
+            elif isinstance(cmd, str) and cmd.strip():
+                conn = StdioMCPConnection(
+                    name,
+                    command=cmd.strip(),
+                    args=cfg.get("args", []),
+                    env=cfg.get("env", {}),
+                    timeout=timeout,
+                )
+            if conn is None:
                 continue
-            conn = StdioMCPConnection(name, cmd, args, env)
             try:
                 await conn.start()
                 self.connections[name] = conn
@@ -157,7 +296,7 @@ class MCPManager:
         self.connections.clear()
 
     def get_tool_definitions(self) -> list[dict[str, Any]]:
-        """Returns (full_name, server_name, tool_name, description, parameters) tuples."""
+        """Returns tool definition dicts for all connected MCP servers."""
         items: list[dict[str, Any]] = []
         for server_name, conn in self.connections.items():
             for tool in conn.tools:

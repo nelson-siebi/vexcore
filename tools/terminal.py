@@ -23,6 +23,25 @@ _HIGH_RISK_PATTERNS = (
     "chmod 777",
     "stop-process",
     "kill -9",
+    "/dev/tcp/",
+    "/dev/udp/",
+)
+
+_HIGH_RISK_REGEXES = (
+    # Privilege escalation
+    re.compile(r"(^|[;&|]\s*)(sudo|su|doas|pkexec)(\s|$)", re.IGNORECASE),
+    # rm with separated or combined -r and -f flags (e.g. rm -r -f, rm -fr, rm --recursive)
+    re.compile(r"(^|[;&|]\s*)rm\s+.*(-[a-z]*r[a-z]*\s+.*-[a-z]*f|--recursive|--no-preserve-root|-rf|-fr)", re.IGNORECASE),
+    # Pipe to shell (curl ... | sh, wget ... | bash, base64 -d | sh)
+    re.compile(r"\|\s*(sh|bash|zsh|dash|ksh|pwsh|powershell|python3?|perl|ruby)(\s|$)", re.IGNORECASE),
+    # Disk/device overwrite
+    re.compile(r"(^|[;&|]\s*)dd\s+.*\bof=", re.IGNORECASE),
+    # Reverse shell / netcat exec
+    re.compile(r"(^|[;&|]\s*)(nc|ncat|netcat)\b.*\s(-e|-c|--exec)\b", re.IGNORECASE),
+    # Encoded / eval shell execution
+    re.compile(r"(^|[;&|]\s*)(eval|exec)\s+", re.IGNORECASE),
+    re.compile(r"base64\s+(-d|--decode)", re.IGNORECASE),
+    re.compile(r"powershell.*-(enc|encodedcommand)\b", re.IGNORECASE),
 )
 
 # Patterns indicating state mutation, package installation, file writes, or active network probes
@@ -75,17 +94,32 @@ _MUTATING_PATTERNS = (
     "touch ",
     "sed -i",
     "tee ",
+    "chmod ",
+    "chown ",
     "sqlmap",
     "ffuf",
     "gobuster",
     "nikto",
     "hydra",
     "msfconsole",
+    "nuclei",
+    "masscan",
     ".write_text(",
     ".write_bytes(",
     "shutil.rmtree",
     "os.remove",
     "os.unlink",
+    "os.system(",
+    "subprocess.",
+)
+
+_MUTATING_REGEXES = (
+    # Nested shell invocations
+    re.compile(r"(^|[;&|]\s*)(sh|bash|zsh)\s+-c\b", re.IGNORECASE),
+    # curl/wget writes or non-GET requests
+    re.compile(r"(^|[;&|]\s*)(curl|wget)\b.*\s(-[oO]\b|--output\b|-X\s+(POST|PUT|DELETE|PATCH)\b|--data\b|-d\b)", re.IGNORECASE),
+    # Python inline file write / exec
+    re.compile(r"open\s*\([^)]*['\"][wax+]", re.IGNORECASE),
 )
 
 # Strip benign stderr redirections like 2>$null or 2>/dev/null before checking `>` file redirections
@@ -96,8 +130,12 @@ def assess_command_risk(command: str) -> str:
     cmd_low = command.strip().lower()
     if any(pat in cmd_low for pat in _HIGH_RISK_PATTERNS):
         return "high"
+    if any(rx.search(cmd_low) for rx in _HIGH_RISK_REGEXES):
+        return "high"
 
     if any(pat in cmd_low for pat in _MUTATING_PATTERNS):
+        return "medium"
+    if any(rx.search(cmd_low) for rx in _MUTATING_REGEXES):
         return "medium"
 
     # Active nmap scan (anything other than --version / -v / -h) requires approval

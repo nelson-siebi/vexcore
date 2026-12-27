@@ -68,15 +68,51 @@ def get_filesystem_tool_specs(
         except Exception as exc:
             return f"Erreur d'écriture : {exc}"
 
-    async def edit_file(path: str, target: str, replacement: str) -> str:
+    async def edit_file(
+        path: str,
+        target: str,
+        replacement: str,
+        start_line: int | None = None,
+        end_line: int | None = None,
+        allow_multiple: bool = False,
+    ) -> str:
         file_path = _resolve(path, workspace_dir)
         if not file_path.exists():
             return f"Erreur : le fichier '{file_path}' n'existe pas."
+        if not target:
+            return "Erreur : le bloc 'target' ne peut pas être vide."
         old_text = file_path.read_text(encoding="utf-8", errors="replace")
-        if target not in old_text:
-            return "Erreur : le bloc cible exact n'a pas été trouvé dans le fichier."
-        count = old_text.count(target)
-        new_text = old_text.replace(target, replacement)
+
+        if start_line is not None or end_line is not None:
+            lines = old_text.splitlines(keepends=True)
+            s = max(1, int(start_line or 1))
+            e = min(len(lines), int(end_line or len(lines)))
+            if s > e or s > len(lines):
+                return f"Erreur : plage de lignes invalide ({s}-{e} sur {len(lines)} lignes)."
+            prefix = "".join(lines[: s - 1])
+            window = "".join(lines[s - 1 : e])
+            suffix = "".join(lines[e:])
+            count = window.count(target)
+            if count == 0:
+                return f"Erreur : le bloc cible exact n'a pas été trouvé entre les lignes {s} et {e}."
+            if count > 1 and not allow_multiple:
+                return (
+                    f"Erreur : le bloc cible apparaît {count} fois entre les lignes {s} et {e}. "
+                    "Ajoute plus de contexte ou passe `allow_multiple=true`."
+                )
+            new_text = prefix + window.replace(target, replacement) + suffix
+        else:
+            count = old_text.count(target)
+            if count == 0:
+                return "Erreur : le bloc cible exact n'a pas été trouvé dans le fichier."
+            if count > 1 and not allow_multiple:
+                return (
+                    f"Erreur : le bloc cible apparaît {count} fois dans '{file_path.name}'. "
+                    "Précise `start_line`/`end_line`, ajoute plus de lignes de contexte, "
+                    "ou passe `allow_multiple=true` pour toutes les remplacer."
+                )
+            new_text = old_text.replace(target, replacement)
+
         file_path.write_text(new_text, encoding="utf-8")
         snap = vm.record_change(file_path, "edit_file", old_text, new_text)
         return (
@@ -93,7 +129,7 @@ def get_filesystem_tool_specs(
         entries = sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
         lines = []
         for item in entries[:200]:
-            if item.name == ".aegis_history":
+            if item.name in {".aegis_history"}:
                 continue
             tag = "[DIR] " if item.is_dir() else "[FILE]"
             lines.append(f"{tag} {item.name}")
@@ -155,13 +191,19 @@ def get_filesystem_tool_specs(
         },
         {
             "name": "edit_file",
-            "description": "Remplace un bloc de texte exact dans un fichier existant (avec sauvegarde automatique de version).",
+            "description": (
+                "Remplace un bloc de texte exact dans un fichier existant (avec sauvegarde automatique de version). "
+                "Exige une occurrence unique par défaut pour éviter les remplacements accidentels."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Chemin du fichier."},
                     "target": {"type": "string", "description": "Texte exact existant à remplacer."},
                     "replacement": {"type": "string", "description": "Nouveau texte de remplacement."},
+                    "start_line": {"type": "integer", "description": "Ligne de début optionnelle pour restreindre la recherche."},
+                    "end_line": {"type": "integer", "description": "Ligne de fin optionnelle pour restreindre la recherche."},
+                    "allow_multiple": {"type": "boolean", "description": "Autoriser le remplacement de plusieurs occurrences identiques (false par défaut)."},
                 },
                 "required": ["path", "target", "replacement"],
             },

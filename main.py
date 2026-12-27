@@ -1,4 +1,4 @@
-"""Entry point for Aegis Agent (supports --cli and --web modes)."""
+"""Entry point for VexCore (supports --cli and --web modes)."""
 
 from __future__ import annotations
 

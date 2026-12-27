@@ -48,10 +48,18 @@ class ConversationMemory:
         self.messages.append(msg)
         self._trim()
 
-    def add_tool_result(self, tool_call_id: str, name: str, result: str) -> None:
-        # Keep tool outputs lean to protect TPM/rate limits on Groq & local models
-        if len(result) > 5000:
-            result = result[:3500] + "\n\n...[sortie tronquée pour préserver le contexte]...\n\n" + result[-1000:]
+    def add_tool_result(
+        self, tool_call_id: str, name: str, result: str, max_chars: int = 12000
+    ) -> None:
+        cap = max(3000, int(max_chars))
+        if len(result) > cap:
+            head = int(cap * 0.72)
+            tail = cap - head
+            result = (
+                result[:head]
+                + "\n\n...[sortie tronquée pour préserver le contexte]...\n\n"
+                + result[-tail:]
+            )
         self.messages.append(
             {
                 "role": "tool",
@@ -62,8 +70,45 @@ class ConversationMemory:
         )
         self._trim()
 
-    def build_payload(self, system_prompt: str, max_history_chars: int = 16000) -> list[dict[str, Any]]:
-        """Builds an OpenAI message payload, compacting old-turn tool dumps so multi-turn chats stay under TPM limits."""
+    @staticmethod
+    def _msg_len(m: dict[str, Any]) -> int:
+        c = m.get("content")
+        if isinstance(c, str):
+            return len(c)
+        if isinstance(c, list):
+            return sum(len(str(p.get("text", ""))) for p in c if isinstance(p, dict))
+        return 0
+
+    def estimate_chars(self) -> int:
+        return sum(self._msg_len(m) for m in self.messages)
+
+    def get_compaction_slice(self, keep_recent: int = 8) -> tuple[list[dict[str, Any]], int]:
+        """Returns (old_messages, split_index) suitable for semantic summarization without splitting tool turns."""
+        if len(self.messages) <= keep_recent + 2:
+            return [], 0
+        split_idx = len(self.messages) - keep_recent
+        # Never start the kept tail on an orphan `tool` message
+        while split_idx > 0 and self.messages[split_idx].get("role") == "tool":
+            split_idx -= 1
+        if split_idx < 2:
+            return [], 0
+        return self.messages[:split_idx], split_idx
+
+    def apply_compaction(self, summary_text: str, split_idx: int) -> None:
+        """Replaces messages[:split_idx] with a single compact summary turn."""
+        if split_idx <= 0 or split_idx >= len(self.messages):
+            return
+        summary_msg = {
+            "role": "user",
+            "content": f"[Mémoire compactée des échanges précédents]\n{summary_text.strip()}",
+        }
+        tail = self.messages[split_idx:]
+        while tail and tail[0].get("role") == "tool":
+            tail.pop(0)
+        self.messages = [summary_msg, *tail]
+
+    def build_payload(self, system_prompt: str, max_history_chars: int = 48000) -> list[dict[str, Any]]:
+        """Builds an OpenAI message payload, compacting old-turn tool dumps so multi-turn chats stay under context limits."""
         # Find index of the most recent user message (current turn starts here)
         last_user_idx = -1
         for i in range(len(self.messages) - 1, -1, -1):
@@ -75,29 +120,21 @@ class ConversationMemory:
         for idx, msg in enumerate(self.messages):
             if idx < last_user_idx and msg.get("role") == "tool":
                 raw = str(msg.get("content") or "")
-                if len(raw) > 260:
+                if len(raw) > 400:
                     compacted.append(
                         {
                             **msg,
-                            "content": raw[:220].replace("\n", " ") + " ... [résultat précédent compacté]",
+                            "content": raw[:320].replace("\n", " ") + " ... [résultat précédent compacté]",
                         }
                     )
                     continue
             compacted.append(msg)
 
         # Trim oldest messages if total history still exceeds max_history_chars (never drop current turn)
-        def _msg_len(m: dict[str, Any]) -> int:
-            c = m.get("content")
-            if isinstance(c, str):
-                return len(c)
-            if isinstance(c, list):
-                return sum(len(str(p.get("text", ""))) for p in c if isinstance(p, dict))
-            return 0
-
-        total = sum(_msg_len(m) for m in compacted)
+        total = sum(self._msg_len(m) for m in compacted)
         cut = 0
         while total > max_history_chars and cut < max(0, last_user_idx):
-            total -= _msg_len(compacted[cut])
+            total -= self._msg_len(compacted[cut])
             cut += 1
         if cut > 0:
             compacted = compacted[cut:]

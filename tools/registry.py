@@ -7,10 +7,14 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from core.config import ROOT_DIR
+from core.findings import FindingsManager
 from core.mcp_manager import MCPManager
+from core.scope import ScopeManager
 from core.versioning import VersionManager
+from tools.cyber import get_cyber_tool_specs
 from tools.filesystem import get_filesystem_tool_specs
 from tools.human import get_human_and_meta_tool_specs
+from tools.pty_session import PTYManager, get_pty_tool_specs
 from tools.search import get_search_tool_specs
 from tools.subagent import SubagentRunner, get_subagent_tool_specs
 from tools.tasks import TaskManager, get_task_tool_specs
@@ -33,6 +37,9 @@ class ToolRegistry:
         version_manager: VersionManager | None = None,
         task_manager: TaskManager | None = None,
         subagent_runner: SubagentRunner | None = None,
+        scope_manager: ScopeManager | None = None,
+        findings_manager: FindingsManager | None = None,
+        pty_manager: PTYManager | None = None,
     ) -> None:
         self.workspace_dir = workspace_dir
         self.mcp_manager = mcp_manager
@@ -44,6 +51,9 @@ class ToolRegistry:
         self.version_manager = version_manager or VersionManager()
         self.task_manager = task_manager or TaskManager()
         self.subagent_runner = subagent_runner
+        self.scope_manager = scope_manager or ScopeManager()
+        self.findings_manager = findings_manager or FindingsManager()
+        self.pty_manager = pty_manager or PTYManager()
         self._tools: dict[str, dict[str, Any]] = {}
         self.loaded_extensions: list[str] = []
 
@@ -53,6 +63,8 @@ class ToolRegistry:
     def load_builtin_tools(self) -> None:
         for spec in get_terminal_tool_specs(self.workspace_dir):
             self.register(spec)
+        for spec in get_pty_tool_specs(self.workspace_dir, self.pty_manager):
+            self.register(spec)
         for spec in get_task_tool_specs(self.workspace_dir, self.task_manager):
             self.register(spec)
         for spec in get_filesystem_tool_specs(self.workspace_dir, self.version_manager):
@@ -60,6 +72,10 @@ class ToolRegistry:
         for spec in get_search_tool_specs(self.workspace_dir):
             self.register(spec)
         for spec in get_web_tool_specs():
+            self.register(spec)
+        for spec in get_cyber_tool_specs(
+            self.workspace_dir, self.scope_manager, self.findings_manager
+        ):
             self.register(spec)
         if self.subagent_runner:
             for spec in get_subagent_tool_specs(self.subagent_runner):

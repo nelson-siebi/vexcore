@@ -36,6 +36,7 @@ class LLMResponse:
     content: str = ""
     reasoning: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
+    usage: dict[str, int] = field(default_factory=dict)
 
 
 _TOOL_CALL_TAG_RE = re.compile(
@@ -94,38 +95,47 @@ class LLMClient:
             "messages": messages,
             "temperature": float(self.profile.get("temperature", 0.2)),
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
 
+        async def _open_stream(req_kwargs: dict[str, Any]) -> Any:
+            try:
+                return await asyncio.wait_for(
+                    self.client.chat.completions.create(**req_kwargs),
+                    timeout=120.0,
+                )
+            except asyncio.TimeoutError as exc:
+                raise TimeoutError("Délai dépassé (120s) lors de la connexion au modèle IA.") from exc
+
         try:
-            stream = await asyncio.wait_for(
-                self.client.chat.completions.create(**kwargs),
-                timeout=120.0,
-            )
-        except asyncio.TimeoutError as exc:
-            raise TimeoutError("Délai dépassé (120s) lors de la connexion au modèle IA.") from exc
+            stream = await _open_stream(kwargs)
         except Exception as exc:
             err_low = str(exc).lower()
-            # Only strip `tools` if the endpoint genuinely does not support tool schemas
-            unsupported = any(
+            retried = False
+            if "stream_options" in err_low or "include_usage" in err_low:
+                kwargs.pop("stream_options", None)
+                retried = True
+            unsupported_tools = any(
                 k in err_low
                 for k in ("does not support tools", "unrecognized", "unknown field", "not supported")
             )
-            if tools and unsupported and self.profile.get("fallback_tool_parsing", True):
+            if tools and unsupported_tools and self.profile.get("fallback_tool_parsing", True):
                 kwargs.pop("tools", None)
                 kwargs.pop("tool_choice", None)
-                stream = await asyncio.wait_for(
-                    self.client.chat.completions.create(**kwargs),
-                    timeout=120.0,
-                )
+                kwargs.pop("stream_options", None)
+                retried = True
+            if retried:
+                stream = await _open_stream(kwargs)
             else:
                 raise exc
 
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         tc_acc: dict[int, dict[str, str]] = {}
+        usage_info: dict[str, int] = {}
         in_think_tag = False
 
         stream_iter = stream.__aiter__()
@@ -141,6 +151,19 @@ class LLMClient:
                 raise TimeoutError(
                     f"Délai dépassé ({int(chunk_timeout)}s) en attente de réponse du modèle IA."
                 ) from exc
+
+            chunk_usage = getattr(chunk, "usage", None)
+            if chunk_usage is not None:
+                pt = getattr(chunk_usage, "prompt_tokens", None) or 0
+                ct = getattr(chunk_usage, "completion_tokens", None) or 0
+                tt = getattr(chunk_usage, "total_tokens", None) or (pt + ct)
+                if tt > 0:
+                    usage_info = {
+                        "prompt_tokens": int(pt),
+                        "completion_tokens": int(ct),
+                        "total_tokens": int(tt),
+                    }
+
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta
@@ -231,6 +254,7 @@ class LLMClient:
             content=raw_content.strip(),
             reasoning=raw_reasoning.strip(),
             tool_calls=parsed_calls,
+            usage=usage_info,
         )
 
     @staticmethod

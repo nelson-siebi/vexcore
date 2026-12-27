@@ -1,4 +1,4 @@
-"""Automatic file versioning & rollback manager for Aegis Agent."""
+"""Automatic file versioning & rollback manager for VexCore."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Configuration manager for Aegis Agent."""
+"""Configuration manager for VexCore."""
 
 from __future__ import annotations
 
@@ -109,17 +109,35 @@ class ConfigManager:
         self.data.setdefault("profiles", {})[name] = profile_data
         self.save()
 
+    @property
+    def active_context_chars(self) -> int:
+        """Returns adaptive history char budget based on the active profile's context_window."""
+        prof = self.active_profile
+        ctx_tokens = prof.get("context_window")
+        if ctx_tokens:
+            # Reserve ~35% for system prompt, tool schemas, and completion; ~4 chars/token
+            return max(12000, min(int(int(ctx_tokens) * 2.4), 240000))
+        base_url = str(prof.get("base_url", "")).lower()
+        if "groq.com" in base_url:
+            return 16000
+        return 48000
+
     def public_summary(self) -> dict[str, Any]:
-        """Returns config safe for UI display (masks API keys partially)."""
+        """Returns config safe for UI display (never exposes raw API keys)."""
         profiles_safe: dict[str, Any] = {}
         for k, v in self.data.get("profiles", {}).items():
             key = str(v.get("api_key", ""))
             masked = key if len(key) <= 8 else f"{key[:4]}...{key[-4:]}"
-            profiles_safe[k] = {**v, "api_key_masked": masked}
+            safe_entry = {pk: pv for pk, pv in v.items() if pk != "api_key"}
+            safe_entry["api_key_masked"] = masked
+            safe_entry["has_api_key"] = bool(key and key != "none" and "VOTRE_CLE" not in key)
+            profiles_safe[k] = safe_entry
         return {
             "active_profile": self.active_profile_name,
             "approval_mode": self.approval_mode,
             "max_iterations": self.max_iterations,
             "workspace_dir": str(self.workspace_dir),
+            "permissions": self.data.get("permissions", {"allow": [], "ask": [], "deny": []}),
+            "hooks": self.data.get("hooks", {}),
             "profiles": profiles_safe,
         }

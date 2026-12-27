@@ -4,6 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="vexcore-token" content="__VEXCORE_TOKEN__" />
   <title>VexCore — Copilote Autonome</title>
   <link rel="icon" href="/assets/vexcore-logo.jpg" type="image/jpeg" />
   <style>
@@ -1933,6 +1934,18 @@
       localStorage.setItem("aegis_theme", next);
     }
 
+    const VEXCORE_TOKEN = document.querySelector('meta[name="vexcore-token"]')?.getAttribute("content") || "";
+    const _origFetch = window.fetch.bind(window);
+    window.fetch = (input, init = {}) => {
+      const urlStr = typeof input === "string" ? input : (input && input.url) || "";
+      if (urlStr.startsWith("/api/") || urlStr.startsWith(location.origin + "/api/")) {
+        const headers = new Headers(init.headers || {});
+        if (VEXCORE_TOKEN) headers.set("X-VexCore-Token", VEXCORE_TOKEN);
+        return _origFetch(input, { ...init, headers });
+      }
+      return _origFetch(input, init);
+    };
+
     const proto = location.protocol === "https:" ? "wss" : "ws";
     let ws = null;
     let wsReconnectTimer = null;
@@ -1953,7 +1966,7 @@
       if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
-      ws = new WebSocket(`${proto}://${location.host}/ws`);
+      ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(VEXCORE_TOKEN)}`);
 
       ws.onopen = () => {
         connPill.classList.remove("offline");
@@ -2427,7 +2440,7 @@
       const data = await res.json();
       if (data.error) return alert(data.error);
 
-      const rawUrl = `/api/file/raw?path=${encodeURIComponent(data.path)}`;
+      const rawUrl = `/api/file/raw?path=${encodeURIComponent(data.path)}&token=${encodeURIComponent(VEXCORE_TOKEN)}`;
       document.getElementById("fileModalTitle").textContent = data.name || data.path;
       const dl = document.getElementById("fileModalDownload");
       if (dl) { dl.href = rawUrl; dl.download = data.name || "fichier"; }
@@ -2840,14 +2853,13 @@
       const base_url = document.getElementById("profUrl").value.trim();
       const rawKey = document.getElementById("profKey").value.trim();
       const name = document.getElementById("profName").value.trim();
-      const api_key = rawKey || currentConfig?.profiles[name]?.api_key || "";
       const msgEl = document.getElementById("fetchModelMsg");
       const selEl = document.getElementById("fetchedModelsSelect");
       msgEl.textContent = "Chargement des modèles disponibles...";
       selEl.style.display = "none";
       const res = await fetch("/api/models/fetch", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ base_url, api_key })
+        body: JSON.stringify({ base_url, api_key: rawKey, profile_name: name })
       });
       const data = await res.json();
       if (!res.ok || data.error) {
@@ -2943,9 +2955,7 @@
     async function saveProfile() {
       const name = document.getElementById("profName").value.trim();
       const base_url = document.getElementById("profUrl").value.trim();
-      const rawKey = document.getElementById("profKey").value.trim();
-      const existingKey = currentConfig?.profiles?.[name]?.api_key || "none";
-      const api_key = rawKey || existingKey;
+      const api_key = document.getElementById("profKey").value.trim();
       const model = document.getElementById("profModel").value.trim();
       if (!name || !base_url || !model) return alert("Remplis le nom, l'URL et le modèle.");
       try {
