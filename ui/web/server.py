@@ -303,6 +303,34 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
     async def api_list_skills() -> JSONResponse:
         return JSONResponse({"skills": discover_skills()})
 
+    @app.post("/api/skills")
+    async def api_upsert_skill(payload: dict[str, Any]) -> JSONResponse:
+        from tools.media import get_media_and_skills_tool_specs
+        specs = {s["name"]: s["handler"] for s in get_media_and_skills_tool_specs(config.workspace_dir)}
+        ms = specs["manage_skills"]
+        url = str(payload.get("url") or "").strip()
+        if url:
+            msg = await ms(action="import_url", name=payload.get("name"), url=url)
+        else:
+            msg = await ms(
+                action="create",
+                name=payload.get("name"),
+                description=payload.get("description"),
+                instructions=payload.get("instructions"),
+            )
+        if msg.startswith("Erreur"):
+            return JSONResponse({"error": msg}, status_code=400)
+        return JSONResponse({"ok": True, "message": msg, "skills": discover_skills()})
+
+    @app.delete("/api/skills/{skill_name}")
+    async def api_delete_skill(skill_name: str) -> JSONResponse:
+        from tools.media import get_media_and_skills_tool_specs
+        specs = {s["name"]: s["handler"] for s in get_media_and_skills_tool_specs(config.workspace_dir)}
+        msg = await specs["manage_skills"](action="delete", name=skill_name)
+        if msg.startswith("Erreur"):
+            return JSONResponse({"error": msg}, status_code=404)
+        return JSONResponse({"ok": True, "message": msg, "skills": discover_skills()})
+
     def _allowed_file_roots() -> list[Path]:
         return [
             config.workspace_dir.resolve(),
@@ -532,15 +560,20 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
         raw_name = Path(file.filename or "fichier").name
         safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", raw_name)[:80] or "fichier"
         data = await file.read()
-        if len(data) > 20 * 1024 * 1024:
-            return JSONResponse({"error": "Fichier trop volumineux (max 20 Mo)."}, status_code=413)
+        ext = Path(safe_name).suffix.lower()
+        is_video = ext in {".mp4", ".mov", ".webm", ".mkv", ".avi"}
+        max_bytes = (50 if is_video else 20) * 1024 * 1024
+        if len(data) > max_bytes:
+            return JSONResponse(
+                {"error": f"Fichier trop volumineux (max {50 if is_video else 20} Mo)."},
+                status_code=413,
+            )
 
         uploads_dir = ROOT_DIR / ".vexcore" / "uploads"
         uploads_dir.mkdir(parents=True, exist_ok=True)
         dest = uploads_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
         dest.write_bytes(data)
 
-        ext = dest.suffix.lower()
         is_image = ext in {".png", ".jpg", ".jpeg", ".gif", ".webp"}
         data_url = ""
         excerpt = ""
@@ -548,6 +581,11 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
         if is_image:
             mime = file.content_type or mimetypes.guess_type(str(dest))[0] or "image/png"
             data_url = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+        elif is_video:
+            excerpt = (
+                f"[Vidéo jointe : {raw_name} ({round(len(data) / (1024 * 1024), 2)} Mo) — "
+                f"utilise `inspect_video(path='{dest}')` pour extraire durée, résolution, FPS et frames clés]"
+            )
         elif ext == ".pdf":
             try:
                 from pypdf import PdfReader
@@ -574,6 +612,7 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
                 "path": str(dest),
                 "size": len(data),
                 "is_image": is_image,
+                "is_video": is_video,
                 "data_url": data_url,
                 "excerpt": excerpt,
             }

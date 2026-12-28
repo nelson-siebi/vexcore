@@ -1636,16 +1636,12 @@
       .settings-nav {
         width: 100% !important;
         flex-direction: row !important;
-        overflow-x: auto;
-        scrollbar-width: none;
+        flex-wrap: wrap !important;
         border-right: none !important;
         border-bottom: 1px solid var(--border);
         padding: 10px 12px !important;
         gap: 6px;
         align-items: center;
-      }
-      .settings-nav::-webkit-scrollbar {
-        display: none;
       }
       .settings-nav h3 {
         display: none;
@@ -1653,7 +1649,8 @@
       .stab-btn {
         white-space: nowrap;
         flex-shrink: 0;
-        padding: 8px 12px;
+        padding: 7px 11px;
+        font-size: 0.8rem;
       }
       .settings-pane {
         padding: 16px !important;
@@ -2030,7 +2027,21 @@
 
         <!-- Tab 4: Skills -->
         <div class="stab-panel" id="stab-skills">
-          <span class="section-label">Skills chargés à la demande (<code>skills/*/SKILL.md</code>)</span>
+          <span class="section-label">Ajouter ou importer un Skill (GitHub <code>SKILL.md</code> ou personnalisé)</span>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <input type="text" id="skillImportUrl" placeholder="URL GitHub vers un SKILL.md (ex: https://github.com/.../SKILL.md)" style="flex:1; min-width:180px;" />
+            <button class="pill-btn" onclick="importSkillUrl()" style="border-color:var(--accent); color:var(--accent-text);">⬇ Importer</button>
+          </div>
+          <details style="border:1px solid var(--border); border-radius:10px; padding:10px 12px; background:var(--bg-canvas);">
+            <summary style="cursor:pointer; font-size:0.82rem; font-weight:600;">+ Créer un Skill personnalisé</summary>
+            <div style="display:flex; flex-direction:column; gap:8px; margin-top:10px;">
+              <input type="text" id="newSkillName" placeholder="Nom du skill (ex: motion-design-perso)" />
+              <input type="text" id="newSkillDesc" placeholder="Courte description (quand l'IA doit le charger)" />
+              <textarea id="newSkillBody" rows="4" placeholder="Instructions Markdown du skill..." style="width:100%; font-family:ui-monospace,monospace; font-size:0.8rem;"></textarea>
+              <button class="btn-primary" style="width:auto; align-self:flex-start; padding:7px 14px;" onclick="createCustomSkill()">Enregistrer le Skill</button>
+            </div>
+          </details>
+          <span class="section-label">Skills actifs (<code style="font-weight:500;">skills/*/SKILL.md</code>)</span>
           <div id="skillsList" style="display:flex; flex-direction:column; gap:8px;"></div>
         </div>
       </div>
@@ -3300,11 +3311,54 @@
         return;
       }
       list.innerHTML = skills.map(s => `
-        <div class="skill-card">
-          <strong>⚡ ${escapeHtml(s.name)}</strong>
-          <p>${escapeHtml(s.description || "Skill personnalisé")}</p>
+        <div class="skill-card" style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+          <div style="min-width:0;">
+            <strong>⚡ ${escapeHtml(s.name)}</strong>
+            <p>${escapeHtml(s.description || "Skill personnalisé")}</p>
+          </div>
+          <button class="pill-btn" style="padding:4px 8px; font-size:0.74rem; color:var(--red);" onclick="deleteCustomSkill('${escapeHtml(s.name)}')" title="Supprimer ce skill">🗑</button>
         </div>
       `).join("");
+    }
+
+    async function importSkillUrl() {
+      const urlEl = document.getElementById("skillImportUrl");
+      const url = (urlEl.value || "").trim();
+      if (!url) return alert("Colle une URL GitHub ou HTTPS vers un fichier SKILL.md.");
+      const res = await fetch("/api/skills", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url })
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.error || "Erreur d'importation.");
+      urlEl.value = "";
+      await loadSkillsTab();
+      alert(data.message || "Skill importé !");
+    }
+
+    async function createCustomSkill() {
+      const name = document.getElementById("newSkillName").value.trim();
+      const description = document.getElementById("newSkillDesc").value.trim();
+      const instructions = document.getElementById("newSkillBody").value.trim();
+      if (!name || !instructions) return alert("Renseigne le nom et les instructions du skill.");
+      const res = await fetch("/api/skills", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, description, instructions })
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.error || "Erreur lors de la création.");
+      document.getElementById("newSkillName").value = "";
+      document.getElementById("newSkillDesc").value = "";
+      document.getElementById("newSkillBody").value = "";
+      await loadSkillsTab();
+      alert(data.message || "Skill créé !");
+    }
+
+    async function deleteCustomSkill(name) {
+      if (!confirm(`Supprimer le skill "${name}" ?`)) return;
+      const res = await fetch(`/api/skills/${encodeURIComponent(name)}`, { method: "DELETE" });
+      if (res.ok) await loadSkillsTab();
+      else alert("Impossible de supprimer ce skill.");
     }
 
     function openSettings() {

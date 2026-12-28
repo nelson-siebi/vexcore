@@ -14,6 +14,7 @@ from core.versioning import VersionManager
 from tools.cyber import get_cyber_tool_specs
 from tools.filesystem import get_filesystem_tool_specs
 from tools.human import get_human_and_meta_tool_specs
+from tools.media import get_media_and_skills_tool_specs
 from tools.pty_session import PTYManager, get_pty_tool_specs
 from tools.search import get_search_tool_specs
 from tools.subagent import SubagentRunner, get_subagent_tool_specs
@@ -76,6 +77,8 @@ class ToolRegistry:
         for spec in get_cyber_tool_specs(
             self.workspace_dir, self.scope_manager, self.findings_manager
         ):
+            self.register(spec)
+        for spec in get_media_and_skills_tool_specs(self.workspace_dir):
             self.register(spec)
         if self.subagent_runner:
             for spec in get_subagent_tool_specs(self.subagent_runner):
