@@ -53,13 +53,14 @@ async def vexcore_web_preview(reuse_prepared=False, preview_origin=None):
     # une éventuelle modification locale ni déplacer la révision du moteur.
     server_file = _repo / "ui/web/server.py"
     old_sha = "510a6101eb4a9fb299515e7e677db618dbdbebc2"
-    new_sha = "5742af8064548c1025185f1c4158394f55526174"
+    previous_fix = "5742af8064548c1025185f1c4158394f55526174"
+    new_sha = "3da932afab34a371f116db710209599b6860ab79"
     # Git hashes include a literal NUL after the blob length.
     def blob_sha(data):
         return _web_hashlib.sha1(("blob "+str(len(data))).encode()+bytes([0])+data).hexdigest()
     actual_sha = blob_sha(server_file.read_bytes())
-    if actual_sha == old_sha:
-        patch_url = "https://raw.githubusercontent.com/nelson-siebi/vexcore/7a0543edb644085aacdca5609412de8624ce713d/ui/web/server.py"
+    if actual_sha in (old_sha, previous_fix):
+        patch_url = "https://raw.githubusercontent.com/nelson-siebi/vexcore/829731ddf9cdc3ae77a8af18e7f7a19e2fed2b86/ui/web/server.py"
         with _web_urllib.urlopen(patch_url, timeout=30) as response:
             patched_server = response.read()
         if blob_sha(patched_server) != new_sha:
@@ -89,6 +90,7 @@ async def vexcore_web_preview(reuse_prepared=False, preview_origin=None):
             sock.bind(("127.0.0.1",0))
             VEXCORE_WEB_PORT = sock.getsockname()[1]
     from google.colab import output
+    explicit_origin = preview_origin is not None
     if preview_origin is None:
         try:
             preview_origin = output.eval_js(f"google.colab.kernel.proxyPort({VEXCORE_WEB_PORT})")
@@ -101,8 +103,11 @@ async def vexcore_web_preview(reuse_prepared=False, preview_origin=None):
         if (parsed.scheme != "https" or not host.endswith(".colab.dev")
                 or not host.startswith(str(VEXCORE_WEB_PORT)+"-")
                 or parsed.username or parsed.password or parsed.port not in (None,443)):
-            raise RuntimeError("L’origine fournie ne correspond pas au port privé Colab utilisé.")
-        allowed_origin = "https://" + host
+            if explicit_origin:
+                raise RuntimeError("L’origine fournie ne correspond pas au port privé Colab utilisé.")
+            print("Origine de prévisualisation indisponible ; le serveur local reste utilisable.")
+        else:
+            allowed_origin = "https://" + host
     print("✓ Profil Qwen local restauré ; OpenRouter non proposé dans cette prévisualisation.")
     _log = _WebPath(ROOT) / "vexcore_web_preview.log"
     # Le vrai serveur VexCore accepte VEXCORE_WEB_TOKEN dans son environnement.
@@ -178,5 +183,8 @@ async def vexcore_web_preview(reuse_prepared=False, preview_origin=None):
         output.serve_kernel_port_as_window(VEXCORE_WEB_PORT, anchor_text="Ouvrir VexCore Web (test temporaire)")
     except Exception:
         print("Lien externe indisponible ; utilise la prévisualisation ci-dessous.")
-    output.serve_kernel_port_as_iframe(VEXCORE_WEB_PORT, height="800")
+    try:
+        output.serve_kernel_port_as_iframe(VEXCORE_WEB_PORT, height="800")
+    except Exception:
+        print("Prévisualisation Colab indisponible ; le serveur Web local reste actif.")
 
