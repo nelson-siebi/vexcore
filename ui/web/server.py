@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import ipaddress
 import json
 import mimetypes
@@ -13,6 +14,7 @@ import re
 import secrets
 import socket
 import string
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -124,6 +126,277 @@ class SettingsUpdateRequest(BaseModel):
     active_profile: str | None = None
     approval_mode: str | None = None
     workspace_dir: str | None = None
+
+
+class _WebConnection:
+    """A disposable transport. The agent never waits on browser network I/O."""
+
+    def __init__(self) -> None:
+        self.outbox: asyncio.Queue[str] = asyncio.Queue(maxsize=2048)
+        self.closed = asyncio.Event()
+
+    def put(self, event_type: str, payload: dict[str, Any]) -> None:
+        if self.closed.is_set():
+            return
+        try:
+            self.outbox.put_nowait(json.dumps({"type": event_type, "payload": payload}, ensure_ascii=False))
+        except asyncio.QueueFull:
+            # Reconnect and replay rather than block the agent on a suspended tab.
+            self.closed.set()
+
+
+class _BrowserWork:
+    """One authenticated browser tab's work, independent of any WebSocket."""
+
+    def __init__(self, config: ConfigManager) -> None:
+        self.config = config
+        self.sm = SessionManager()
+        self.current_session: dict[str, Any] | None = None
+        self.connection: _WebConnection | None = None
+        self.active_task: asyncio.Task[Any] | None = None
+        self.pending: asyncio.Future[Any] | None = None
+        self.pending_event: tuple[str, dict[str, Any]] | None = None
+        self.history_before_turn: list[dict[str, Any]] | None = None
+        self.events: list[tuple[str, dict[str, Any]]] = []
+        self.journal_size = 0
+        self.journal_truncated = False
+        self.phase = "idle"
+        self.turn_started_at = 0.0
+        self.turn_finished_at: float | None = None
+        self.last_seen = time.monotonic()
+        self.engine = AgentEngine(
+            config=config,
+            on_event=self.emit,
+            on_approval=self.on_approval,
+            on_question=self.on_question,
+            on_choices=self.on_choices,
+        )
+
+    @property
+    def busy(self) -> bool:
+        return self.active_task is not None and not self.active_task.done()
+
+    @property
+    def evictable(self) -> bool:
+        return self.connection is None and not self.busy and not any(
+            t.proc.returncode is None for t in self.engine.tasks.tasks.values()
+        )
+
+    def send(self, event_type: str, payload: dict[str, Any]) -> None:
+        if self.connection is not None:
+            self.connection.put(event_type, payload)
+
+    async def emit(self, event_type: str, payload: dict[str, Any]) -> None:
+        if event_type == "status":
+            self.phase = str(payload.get("state", "idle"))
+        elif event_type == "text_delta":
+            self.phase = "Rédaction de la réponse..."
+        elif event_type == "reasoning_delta":
+            self.phase = "thinking"
+        # The current turn is replayable. Consecutive token deltas are batched
+        # in the journal only; the connected browser still receives them live.
+        if self.history_before_turn is not None and event_type not in {
+            "mcp_status", "task_update", "tools_updated", "sessions_updated"
+        }:
+            if not self.journal_truncated:
+                size = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+                if self.journal_size + size > 8_000_000 or len(self.events) >= 1000:
+                    self.journal_truncated = True
+                else:
+                    self.journal_size += size
+                    if (event_type in {"text_delta", "reasoning_delta"} and self.events
+                            and self.events[-1][0] == event_type
+                            and self.events[-1][1].get("id") == payload.get("id")):
+                        self.events[-1][1]["delta"] += payload.get("delta", "")
+                    else:
+                        self.events.append((event_type, copy.deepcopy(payload)))
+        self.send(event_type, payload)
+
+    async def _ask(self, kind: str, payload: dict[str, Any]) -> Any:
+        self.pending = asyncio.get_running_loop().create_future()
+        self.pending_event = (kind, payload)
+        try:
+            self.send(kind, payload)
+            return await self.pending
+        finally:
+            self.pending = None
+            self.pending_event = None
+
+    async def on_approval(self, name: str, arguments: dict[str, Any], risk: str) -> bool:
+        return bool(await self._ask("approval_request", {"name": name, "arguments": arguments, "risk": risk}))
+
+    async def on_question(self, question: str) -> str:
+        return str(await self._ask("user_question", {"question": question}))
+
+    async def on_choices(self, question: str, options: list[str]) -> str:
+        return str(await self._ask("choices_request", {"question": question, "options": options}))
+
+    def attach(self) -> _WebConnection:
+        # No await here: snapshot and transport swap are atomic on the event loop.
+        if self.connection is not None:
+            self.connection.closed.set()
+        connection = _WebConnection()
+        self.connection = connection
+        self.last_seen = time.monotonic()
+        sid = self.current_session["id"] if self.current_session else None
+        sessions = self.sm.list_sessions()
+        connection.put("init", {
+            "config": self.config.public_summary(),
+            "tools": self.engine.registry.list_tool_names(),
+            "extensions": self.engine.registry.loaded_extensions,
+            "mcp_servers": list(self.engine.mcp.connections.keys()),
+            "sessions": sessions,
+            "active_session_id": sid,
+            "resumable": True,
+            "busy": self.busy,
+        })
+        if self.current_session is not None:
+            replay = self.history_before_turn is not None and not self.journal_truncated
+            messages = self.history_before_turn if replay else self.current_session.get("messages", [])
+            connection.put("session_loaded", {
+                "session": {"id": sid, "title": self.current_session.get("title", "Discussion"), "messages": messages},
+                "sessions": sessions,
+            })
+            if replay:
+                for kind, payload in self.events:
+                    if kind == "user_message":
+                        elapsed = int(((self.turn_finished_at or time.monotonic()) - self.turn_started_at) * 1000)
+                        connection.put(kind, {**payload, "elapsed_ms": max(0, elapsed)})
+                    else:
+                        connection.put(kind, payload)
+            elif self.journal_truncated and self.busy:
+                connection.put("assistant_text", {"text": "Le journal de cette tâche est volumineux. Le travail continue sur le serveur ; la réponse finale sera enregistrée dans la discussion."})
+        if self.pending_event:
+            connection.put(*self.pending_event)
+        connection.put("task_update", {"event": "snapshot", "tasks": self.engine.tasks.serialize_all()})
+        connection.put("status", {"state": self.phase if self.busy else "idle"})
+        connection.put("resume_complete", {"busy": self.busy})
+        return connection
+
+    def detach(self, connection: _WebConnection) -> None:
+        if self.connection is connection:
+            self.connection = None
+            self.last_seen = time.monotonic()
+
+    def reset_journal(self) -> None:
+        self.history_before_turn = None
+        self.events.clear()
+        self.journal_size = 0
+        self.journal_truncated = False
+        self.turn_started_at = 0.0
+        self.turn_finished_at = None
+
+    async def run_turn(self, text: str, images: list[str]) -> None:
+        assert self.current_session is not None
+        try:
+            await self.engine.run_turn(text, images=images)
+        except asyncio.CancelledError:
+            # Do not leave unmatched tool-call messages in the next request.
+            self.engine.memory.messages = copy.deepcopy(self.history_before_turn or [])
+            self.engine.memory.add_user_message(text, images=images)
+            notice = "⏹ Tâche interrompue par l'utilisateur. Les actions déjà effectuées ne sont pas annulées."
+            self.engine.memory.add_assistant_message(notice)
+            await self.emit("assistant_text", {"text": notice, "is_final": True})
+        except Exception as exc:
+            await self.emit("error", {"message": f"Erreur du traitement : {exc}"})
+        finally:
+            self.pending_event = None
+            self.current_session["messages"] = copy.deepcopy(self.engine.memory.messages)
+            self.current_session["workspace_dir"] = str(self.config.workspace_dir)
+            try:
+                self.sm.save(self.current_session)
+                self.send("sessions_updated", {
+                    "sessions": self.sm.list_sessions(),
+                    "active_session_id": self.current_session["id"],
+                })
+            except Exception as exc:
+                await self.emit("error", {"message": f"Impossible d'enregistrer la discussion : {exc}"})
+            if self.journal_truncated:
+                # Recover the final saved answer even when replay was too large.
+                self.send("session_loaded", {
+                    "session": self.current_session,
+                    "sessions": self.sm.list_sessions(),
+                })
+            self.turn_finished_at = time.monotonic()
+            await self.emit("status", {"state": "idle"})
+
+    async def handle(self, msg: dict[str, Any]) -> None:
+        kind = msg.get("type")
+        if kind == "chat":
+            if self.busy:
+                self.send("error", {"message": "Une tâche est déjà en cours."})
+                return
+            text = str(msg.get("text", "")).strip()
+            images = msg.get("images") or []
+            if not text and not images:
+                return
+            self.engine.refresh_llm()
+            if self.current_session is None:
+                self.current_session = self.sm.create(
+                    title=self.sm.auto_title(text or "Image"), workspace_dir=str(self.config.workspace_dir)
+                )
+            elif self.current_session.get("title") == "Nouvelle discussion" and text:
+                self.current_session["title"] = self.sm.auto_title(text)
+            self.reset_journal()
+            self.history_before_turn = copy.deepcopy(self.engine.memory.messages)
+            self.turn_started_at = time.monotonic()
+            await self.emit("user_message", {"text": str(msg.get("visible_text") or text or "Image jointe")})
+            await self.emit("status", {"state": "connecting"})
+            self.active_task = asyncio.create_task(self.run_turn(text, images))
+        elif kind in {"approval_response", "question_response", "choices_response"}:
+            expected = {
+                "approval_response": "approval_request",
+                "question_response": "user_question",
+                "choices_response": "choices_request",
+            }[kind]
+            if self.pending is not None and not self.pending.done() and self.pending_event and self.pending_event[0] == expected:
+                value = msg.get("approved") is True if kind == "approval_response" else str(msg.get("answer" if kind == "question_response" else "choice", ""))
+                self.pending.set_result(value)
+                self.pending_event = None
+        elif kind == "cancel":
+            if self.busy:
+                self.active_task.cancel()
+                await asyncio.gather(self.active_task, return_exceptions=True)
+                if self.phase != "idle":
+                    self.turn_finished_at = time.monotonic()
+                    await self.emit("assistant_text", {"text": "⏹ Tâche interrompue par l'utilisateur.", "is_final": True})
+                    await self.emit("status", {"state": "idle"})
+        elif kind in {"load_session", "clear"}:
+            if self.busy:
+                self.send("error", {"message": "Attends la fin de la tâche ou appuie sur Stop avant de changer de discussion."})
+                return
+            if kind == "load_session":
+                loaded = self.sm.load(str(msg.get("id", "")))
+                if loaded:
+                    self.current_session = loaded
+                    self.engine.memory.messages = copy.deepcopy(loaded.get("messages", []))
+                    self.reset_journal()
+                    self.send("session_loaded", {"session": loaded, "sessions": self.sm.list_sessions()})
+            else:
+                self.current_session = None
+                self.engine.reset_session()
+                self.reset_journal()
+                self.send("cleared", {"sessions": self.sm.list_sessions(), "active_session_id": None})
+        elif kind == "reload_mcp":
+            if self.busy:
+                self.send("error", {"message": "Attends la fin de la tâche avant de recharger les outils MCP."})
+                return
+            await self.engine.reload_mcp()
+            self.send("tools_updated", {"tools": self.engine.registry.list_tool_names(), "mcp_servers": list(self.engine.mcp.connections.keys())})
+        elif kind == "list_tasks":
+            self.send("task_update", {"event": "snapshot", "tasks": self.engine.tasks.serialize_all()})
+        elif kind == "kill_task":
+            tid = str(msg.get("id", "")).strip()
+            if tid:
+                await self.engine.tasks.kill(tid)
+
+    async def shutdown(self) -> None:
+        if self.connection is not None:
+            self.connection.closed.set()
+        if self.busy:
+            self.active_task.cancel()
+            await asyncio.gather(self.active_task, return_exceptions=True)
+        await self.engine.shutdown()
 
 
 def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
@@ -626,6 +899,16 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
             }
         )
 
+    # Browser identity is an unguessable per-tab ID, scoped to the existing
+    # authenticated Web UI. The task lives here, not in the socket handler.
+    browser_workers: dict[str, _BrowserWork] = {}
+    workers_lock = asyncio.Lock()
+
+    @app.on_event("shutdown")
+    async def shutdown_browser_workers() -> None:
+        await asyncio.gather(*(w.shutdown() for w in browser_workers.values()), return_exceptions=True)
+        browser_workers.clear()
+
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:
         if not _is_allowed_ws_origin(ws):
@@ -635,170 +918,69 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
         if not supplied or not secrets.compare_digest(supplied, token):
             await ws.close(code=4401)
             return
+        cid = ws.query_params.get("client_id") or ""
+        if cid and not re.fullmatch(r"[a-f0-9]{32}", cid):
+            await ws.close(code=4400)
+            return
+        persistent = bool(cid)
         await ws.accept()
-        sm = SessionManager()
-        current_session: dict[str, Any] | None = None
-        pending_approval: asyncio.Future[bool] | None = None
-        pending_question: asyncio.Future[str] | None = None
-        pending_choices: asyncio.Future[str] | None = None
-        active_task: asyncio.Task[Any] | None = None
+        async with workers_lock:
+            if persistent:
+                worker = browser_workers.get(cid)
+                if worker is None:
+                    # Bound retained state. Never evict an active agent or background task.
+                    if len(browser_workers) >= 16:
+                        idle = sorted(
+                            ((k, v) for k, v in browser_workers.items() if v.evictable),
+                            key=lambda kv: kv[1].last_seen,
+                        )
+                        if not idle:
+                            await ws.close(code=1013)
+                            return
+                        key, old = idle[0]
+                        browser_workers.pop(key)
+                        await old.shutdown()
+                    worker = _BrowserWork(config)
+                    await worker.engine.initialize()
+                    browser_workers[cid] = worker
+            else:
+                # Compatibility for existing CLI/test WebSocket clients.
+                worker = _BrowserWork(config)
+                await worker.engine.initialize()
+            connection = worker.attach()
 
-        async def send_json(event_type: str, payload: dict[str, Any]) -> None:
-            await ws.send_text(
-                json.dumps({"type": event_type, "payload": payload}, ensure_ascii=False)
-            )
+        async def writer() -> None:
+            while not connection.closed.is_set():
+                raw = await connection.outbox.get()
+                await asyncio.wait_for(ws.send_text(raw), timeout=10)
 
-        async def on_approval(
-            tool_name: str, arguments: dict[str, Any], risk: str
-        ) -> bool:
-            nonlocal pending_approval
-            pending_approval = asyncio.get_running_loop().create_future()
-            await send_json(
-                "approval_request",
-                {"name": tool_name, "arguments": arguments, "risk": risk},
-            )
-            return await pending_approval
-
-        async def on_question(question: str) -> str:
-            nonlocal pending_question
-            pending_question = asyncio.get_running_loop().create_future()
-            await send_json("user_question", {"question": question})
-            return await pending_question
-
-        async def on_choices(question: str, options: list[str]) -> str:
-            nonlocal pending_choices
-            pending_choices = asyncio.get_running_loop().create_future()
-            await send_json("choices_request", {"question": question, "options": options})
-            return await pending_choices
-
-        engine = AgentEngine(
-            config=config,
-            on_event=send_json,
-            on_approval=on_approval,
-            on_question=on_question,
-            on_choices=on_choices,
-        )
-        await engine.initialize()
-        await send_json(
-            "init",
-            {
-                "config": config.public_summary(),
-                "tools": engine.registry.list_tool_names(),
-                "extensions": engine.registry.loaded_extensions,
-                "mcp_servers": list(engine.mcp.connections.keys()),
-                "sessions": sm.list_sessions(),
-                "active_session_id": None,
-            },
-        )
-
-        async def _run_and_persist(text: str, images: list[str]) -> None:
-            nonlocal current_session
-            if current_session is None:
-                current_session = sm.create(
-                    title=sm.auto_title(text or "Image"),
-                    workspace_dir=str(config.workspace_dir),
-                )
-            elif current_session.get("title") == "Nouvelle discussion" and text:
-                current_session["title"] = sm.auto_title(text)
-
-            await engine.run_turn(text, images=images)
-            current_session["messages"] = engine.memory.messages
-            current_session["workspace_dir"] = str(config.workspace_dir)
-            sm.save(current_session)
-            await send_json(
-                "sessions_updated",
-                {
-                    "sessions": sm.list_sessions(),
-                    "active_session_id": current_session["id"],
-                },
-            )
-
-        try:
-            while True:
+        async def reader() -> None:
+            while not connection.closed.is_set() and worker.connection is connection:
                 raw = await ws.receive_text()
-                msg = json.loads(raw)
-                mtype = msg.get("type")
+                if connection.closed.is_set() or worker.connection is not connection:
+                    return
+                try:
+                    msg = json.loads(raw)
+                    if isinstance(msg, dict):
+                        await worker.handle(msg)
+                except (ValueError, TypeError):
+                    connection.put("error", {"message": "Message WebSocket invalide."})
 
-                if mtype == "chat":
-                    text = str(msg.get("text", "")).strip()
-                    images = msg.get("images") or []
-                    engine.refresh_llm()
-                    if active_task and not active_task.done():
-                        await send_json(
-                            "error", {"message": "Une tâche est déjà en cours."}
-                        )
-                    else:
-                        active_task = asyncio.create_task(
-                            _run_and_persist(text, images)
-                        )
-
-                elif mtype == "load_session":
-                    sid = str(msg.get("id", ""))
-                    loaded = sm.load(sid)
-                    if loaded:
-                        current_session = loaded
-                        engine.memory.messages = list(loaded.get("messages", []))
-                        await send_json(
-                            "session_loaded",
-                            {
-                                "session": {
-                                    "id": loaded["id"],
-                                    "title": loaded.get("title", "Discussion"),
-                                    "messages": loaded.get("messages", []),
-                                },
-                                "sessions": sm.list_sessions(),
-                            },
-                        )
-
-                elif mtype == "approval_response":
-                    if pending_approval and not pending_approval.done():
-                        pending_approval.set_result(bool(msg.get("approved", False)))
-
-                elif mtype == "question_response":
-                    if pending_question and not pending_question.done():
-                        pending_question.set_result(str(msg.get("answer", "")))
-
-                elif mtype == "choices_response":
-                    if pending_choices and not pending_choices.done():
-                        pending_choices.set_result(str(msg.get("choice", "")))
-
-                elif mtype == "reload_mcp":
-                    await engine.reload_mcp()
-                    await send_json(
-                        "tools_updated",
-                        {
-                            "tools": engine.registry.list_tool_names(),
-                            "mcp_servers": list(engine.mcp.connections.keys()),
-                        },
-                    )
-
-                elif mtype == "cancel":
-                    if active_task and not active_task.done():
-                        active_task.cancel()
-                        await send_json("assistant_text", {"text": "⏹ Tâche interrompue par l'utilisateur.", "is_final": True})
-                        await send_json("status", {"state": "idle"})
-
-                elif mtype == "list_tasks":
-                    await send_json("task_update", {"event": "snapshot", "tasks": engine.tasks.serialize_all()})
-
-                elif mtype == "kill_task":
-                    tid = str(msg.get("id", "")).strip()
-                    if tid:
-                        await engine.tasks.kill(tid)
-
-                elif mtype == "clear":
-                    current_session = None
-                    engine.reset_session()
-                    await send_json(
-                        "cleared",
-                        {"sessions": sm.list_sessions(), "active_session_id": None},
-                    )
-
-        except WebSocketDisconnect:
-            pass
+        jobs = [asyncio.create_task(writer()), asyncio.create_task(reader()), asyncio.create_task(connection.closed.wait())]
+        try:
+            await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
         finally:
-            if active_task and not active_task.done():
-                active_task.cancel()
-            await engine.shutdown()
+            connection.closed.set()
+            worker.detach(connection)
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
+            if not persistent:
+                await worker.shutdown()
+            # A suspended/closed browser must not cancel a persistent worker.
+            try:
+                await asyncio.wait_for(ws.close(), timeout=2)
+            except Exception:
+                pass
 
     return app

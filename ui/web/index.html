@@ -2217,6 +2217,7 @@
     const streams = {};
     let activePlanEl = null;
     let activeTurn = null;
+    let nextTurnStartTime = null;
     let isBusy = false;
     let isReady = false;
     let activeSessionId = null;
@@ -2358,7 +2359,8 @@
         <div class="activity-body"></div>
       `;
       chat.appendChild(det);
-      const startTime = Date.now();
+      const startTime = nextTurnStartTime ?? Date.now();
+      nextTurnStartTime = null;
       const turn = {
         el: det,
         body: det.querySelector(".activity-body"),
@@ -2431,6 +2433,46 @@
     const proto = location.protocol === "https:" ? "wss" : "ws";
     let ws = null;
     let wsReconnectTimer = null;
+    // sessionStorage survives a page reload and a mobile app switch, but does
+    // not intentionally share work between separate browser tabs.
+    const browserClientId = (() => {
+      const fresh = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
+      try {
+        const saved = sessionStorage.getItem("vexcore_client_v1");
+        if (saved && /^[a-f0-9]{32}$/.test(saved)) return saved;
+        const id = fresh();
+        sessionStorage.setItem("vexcore_client_v1", id);
+        return id;
+      } catch (_) {
+        return fresh();
+      }
+    })();
+    let resumableServer = false;
+
+    function resetChatRendering() {
+      if (activeTurn?.interval) clearInterval(activeTurn.interval);
+      activeTurn = null;
+      nextTurnStartTime = null;
+      activePlanEl = null;
+      for (const id of Object.keys(streams)) delete streams[id];
+      chat.innerHTML = "";
+      autoFollowScroll = true;
+    }
+
+    function sendSocketAction(message) {
+      if (!isReady || !ws || ws.readyState !== WebSocket.OPEN) {
+        statusText.textContent = "Connexion en cours — réessaie après la synchronisation.";
+        connectWS();
+        return false;
+      }
+      try {
+        ws.send(JSON.stringify(message));
+        return true;
+      } catch (_) {
+        statusText.textContent = "Connexion interrompue — réessaie après la synchronisation.";
+        return false;
+      }
+    }
 
     // Load initial config via HTTP immediately so Settings/profiles work even while WS connects
     fetch("/api/config")
@@ -2448,46 +2490,67 @@
       if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
-      ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(VEXCORE_TOKEN)}`);
+      const socket = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(VEXCORE_TOKEN)}&client_id=${browserClientId}`);
+      ws = socket;
 
-      ws.onopen = () => {
+      isReady = false;
+      updateSendButtonState();
+
+      socket.onopen = () => {
+        if (ws !== socket) return;
         connPill.classList.remove("offline");
         connPill.innerHTML = '<span class="conn-dot"></span> En ligne';
       };
-      ws.onerror = () => {
+      socket.onerror = () => {
         // Handled by onclose which schedules automatic reconnect
       };
-      ws.onclose = () => {
+      socket.onclose = () => {
+        if (ws !== socket) return;
         isReady = false;
-        isBusy = false;
-        finalizeTurnActivity();
-        const sb = document.getElementById("stopBtn");
-        if (sb) sb.style.display = "none";
         updateSendButtonState();
         connPill.classList.add("offline");
-        connPill.innerHTML = '<span class="conn-dot"></span> Déconnecté';
-        statusText.textContent = "Reconnexion automatique...";
-        wsReconnectTimer = setTimeout(connectWS, 2000);
+        connPill.innerHTML = '<span class="conn-dot"></span> Reconnexion';
+        const label = isBusy && resumableServer
+          ? "Reconnexion — travail côté serveur..."
+          : "Reconnexion automatique...";
+        statusText.textContent = label;
+        if (activeTurn) activeTurn.labelEl.textContent = label;
+        wsReconnectTimer = setTimeout(connectWS, 1500);
       };
 
-      ws.onmessage = (ev) => {
+      socket.onmessage = (ev) => {
+      if (ws !== socket) return;
       const { type, payload } = JSON.parse(ev.data);
       if (type === "init") {
-        isReady = true;
+        resumableServer = payload.resumable === true;
+        isReady = !resumableServer;
+        isBusy = !!payload.busy;
+        if (resumableServer && !payload.active_session_id) {
+          resetChatRendering();
+          chat.classList.remove("active");
+          welcomeView.style.display = "flex";
+        }
         renderConfig(payload.config);
         renderTools(payload.tools);
         renderSessions(payload.sessions || [], payload.active_session_id || null);
-        statusText.textContent = "Prêt";
+        statusText.textContent = resumableServer ? "Récupération de la discussion..." : "Prêt";
         updateSendButtonState();
+      } else if (type === "resume_complete") {
+        isReady = true;
+        isBusy = !!payload.busy;
+        updateSendButtonState();
+        document.getElementById("stopBtn").style.display = isBusy ? "inline-flex" : "none";
+      } else if (type === "user_message") {
+        nextTurnStartTime = Date.now() - Math.max(0, Number(payload.elapsed_ms) || 0);
+        showChatView();
+        appendMsg("user", payload.text, false);
       } else if (type === "sessions_updated") {
         renderSessions(payload.sessions || [], payload.active_session_id || activeSessionId);
       } else if (type === "session_loaded") {
         const sess = payload.session;
         activeSessionId = sess.id;
         renderSessions(payload.sessions || [], sess.id);
-        chat.innerHTML = "";
-        activePlanEl = null;
-        activeTurn = null;
+        resetChatRendering();
         showChatView();
         for (const m of (sess.messages || [])) {
           if (m.role === "user") {
@@ -2656,8 +2719,8 @@
           </div>
         `;
         const [btnYes, btnNo] = box.querySelectorAll("button");
-        btnYes.onclick = () => { ws.send(JSON.stringify({ type: "approval_response", approved: true })); box.remove(); };
-        btnNo.onclick = () => { ws.send(JSON.stringify({ type: "approval_response", approved: false })); box.remove(); };
+        btnYes.onclick = () => { if (sendSocketAction({ type: "approval_response", approved: true })) box.remove(); };
+        btnNo.onclick = () => { if (sendSocketAction({ type: "approval_response", approved: false })) box.remove(); };
         chat.appendChild(box);
         scrollBottom();
       } else if (type === "choices_request") {
@@ -2678,9 +2741,10 @@
         `;
         const sendChoice = (val) => {
           if (!val) return;
-          appendMsg("user", val, false);
-          ws.send(JSON.stringify({ type: "choices_response", choice: val }));
-          box.remove();
+          if (sendSocketAction({ type: "choices_response", choice: val })) {
+            appendMsg("user", val, false);
+            box.remove();
+          }
         };
         box.querySelectorAll(".choice-btn").forEach(b => {
           b.onclick = () => sendChoice(b.dataset.val);
@@ -2707,9 +2771,10 @@
         const submit = () => {
           const ans = inp.value.trim();
           if (!ans) return;
-          appendMsg("user", ans, false);
-          ws.send(JSON.stringify({ type: "question_response", answer: ans }));
-          box.remove();
+          if (sendSocketAction({ type: "question_response", answer: ans })) {
+            appendMsg("user", ans, false);
+            box.remove();
+          }
         };
         btn.onclick = submit;
         inp.onkeydown = (e) => { if (e.key === "Enter") submit(); };
@@ -2719,9 +2784,7 @@
       } else if (type === "task_update") {
         renderTasksPanel(payload.tasks || [], payload.event, payload.task);
       } else if (type === "cleared") {
-        chat.innerHTML = "";
-        activePlanEl = null;
-        activeTurn = null;
+        resetChatRendering();
         activeSessionId = null;
         if (payload && payload.sessions) renderSessions(payload.sessions, null);
         chat.classList.remove("active");
@@ -2731,6 +2794,11 @@
     } // end connectWS
 
     connectWS();
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") connectWS();
+    });
+    window.addEventListener("online", connectWS);
+    window.addEventListener("pageshow", connectWS);
 
     function renderPlan(steps) {
       if (!activePlanEl || !activePlanEl.isConnected) {
@@ -3002,7 +3070,7 @@
 
     function loadSession(id) {
       if (isBusy) return;
-      ws.send(JSON.stringify({ type: "load_session", id }));
+      sendSocketAction({ type: "load_session", id });
     }
 
     async function renameSession(id, oldTitle) {
@@ -3197,12 +3265,10 @@
       const text = promptInput.value.trim();
       if (!text && attachedImages.length === 0 && attachedFiles.length === 0) return;
       autoFollowScroll = true;
-      showChatView();
 
       const fileLabels = attachedFiles.map(f => `📎 ${f.name}`);
       if (attachedImages.length) fileLabels.push(`🖼 ${attachedImages.length} image(s)`);
       const visibleMsg = [text, fileLabels.length ? fileLabels.join(" · ") : ""].filter(Boolean).join("\n");
-      appendMsg("user", visibleMsg, false);
 
       let fullPrompt = text || "Analyse le(s) fichier(s) joint(s).";
       if (attachedFiles.length > 0) {
@@ -3213,7 +3279,14 @@
         fullPrompt = `${fullPrompt}\n\n${blocks.join("\n\n")}`;
       }
 
-      ws.send(JSON.stringify({ type: "chat", text: fullPrompt, images: attachedImages }));
+      if (!sendSocketAction({ type: "chat", text: fullPrompt, visible_text: visibleMsg, images: attachedImages })) return;
+      if (!resumableServer) {
+        showChatView();
+        appendMsg("user", visibleMsg, false);
+      }
+      isBusy = true;
+      updateSendButtonState();
+      statusText.textContent = "Envoi de la demande...";
       promptInput.value = "";
       promptInput.style.height = "auto";
       if (mobileLayout.matches && window.matchMedia("(pointer: coarse)").matches) promptInput.blur();
@@ -3369,9 +3442,17 @@
       sendMessage();
     }
 
-    function reloadMcp() { ws.send(JSON.stringify({ type: "reload_mcp" })); }
-    function clearChat() { ws.send(JSON.stringify({ type: "clear" })); }
-    function cancelRun() { ws.send(JSON.stringify({ type: "cancel" })); }
+    function reloadMcp() { sendSocketAction({ type: "reload_mcp" }); }
+    function clearChat() {
+      if (isBusy) {
+        statusText.textContent = "Une tâche est en cours. Appuie sur Stop avant de changer de discussion.";
+        return;
+      }
+      sendSocketAction({ type: "clear" });
+    }
+    function cancelRun() {
+      if (sendSocketAction({ type: "cancel" })) statusText.textContent = "Interruption demandée...";
+    }
 
     const API_PRESETS = {
       openrouter_free: { name: "openrouter_free", url: "https://openrouter.ai/api/v1", model: "qwen/qwen3-coder:free", key: "" },
