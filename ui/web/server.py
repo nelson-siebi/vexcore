@@ -246,7 +246,7 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
         if api_key and api_key != "none":
             headers["Authorization"] = f"Bearer {api_key}"
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(timeout=15.0, trust_env=urlparse(base_url).hostname not in {"localhost", "127.0.0.1", "::1"}) as client:
                 r = await client.get(f"{base_url}/models", headers=headers)
                 r.raise_for_status()
                 body = r.json()
@@ -289,7 +289,7 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
             if api_key and api_key != "none":
                 headers["Authorization"] = f"Bearer {api_key}"
             try:
-                async with httpx.AsyncClient(timeout=3.5) as client:
+                async with httpx.AsyncClient(timeout=3.5, trust_env=urlparse(base_url).hostname not in {"localhost", "127.0.0.1", "::1"}) as client:
                     r = await asyncio.wait_for(
                         client.get(f"{base_url}/models", headers=headers),
                         timeout=4.0,
