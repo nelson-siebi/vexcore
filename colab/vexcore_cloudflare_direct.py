@@ -102,14 +102,29 @@ def start_vexcore_direct_link():
         if not candidate:raise RuntimeError("Cloudflare n'a pas généré de lien. Aucun contournement automatique.")
         settings["public_host"]=candidate.removeprefix("https://")
         save_settings()
-        for _ in range(15):
+        # Le DNS public et le routage Cloudflare peuvent mettre un peu de temps.
+        # Un domaine annoncé dans le journal seul ne prouve pas qu'il est utilisable.
+        deadline=time.monotonic()+75
+        last_check="aucune réponse DNS/HTTP"
+        tick=0
+        while time.monotonic()<deadline:
+            if VEXCORE_DIRECT_CF.poll() is not None:
+                raise RuntimeError("Le processus Cloudflare a quitté après l'annonce du domaine.")
             try:
-                denied=http.get(candidate+"/",timeout=8,allow_redirects=False)
+                denied=http.get(candidate+"/",timeout=(5,8),allow_redirects=False)
+                last_check=f"HTTP {denied.status_code}; passerelle reconnue : {denied.headers.get('X-VexCore-Private-Gate')=='1'}"
                 if denied.status_code==403 and denied.headers.get("X-VexCore-Private-Gate")=="1":break
                 if denied.ok and 'name="vexcore-token"' in denied.text:raise RuntimeError("Interface non protégée.")
-            except requests.RequestException:pass
-            time.sleep(2)
-        else:raise RuntimeError("Le tunnel n'a pas confirmé la protection privée.")
+            except requests.RequestException as exc:
+                last_check=type(exc).__name__ + " (DNS ou connexion HTTPS)"
+            if tick%3==0:
+                print("  Attente Cloudflare :",last_check,flush=True)
+            tick+=1
+            time.sleep(3)
+        else:
+            print("Dernier contrôle Cloudflare :",last_check,flush=True)
+            print("Le modèle et VexCore Web local restent opérationnels.",flush=True)
+            raise RuntimeError("Domaine Cloudflare non joignable ou protection privée non confirmée après 75 s. Tunnel fermé.")
         private_url=candidate+"/__vx_access/"+key
         # Vérifier le lien de connexion, puis l'interface avec le cookie de session.
         login=http.get(private_url,allow_redirects=False,timeout=15)
