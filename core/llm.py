@@ -9,7 +9,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+from urllib.parse import urlparse
 
 DeltaCallback = Callable[[str], Awaitable[None]]
 
@@ -64,11 +65,15 @@ class LLMClient:
         base_url = str(profile.get("base_url") or "").strip().rstrip("/")
         if "trycloudflare.com" in base_url and not base_url.endswith("/v1"):
             base_url = base_url + "/v1"
+        # Les appels à un serveur d’inférence local ne doivent jamais passer par un proxy externe.
+        local_client = ({"http_client": DefaultAsyncHttpxClient(trust_env=False)}
+                        if urlparse(base_url).hostname in {"localhost", "127.0.0.1", "::1"} else {})
         return AsyncOpenAI(
             base_url=base_url or None,
             api_key=profile.get("api_key") or "none",
             max_retries=0,
             timeout=120.0,
+            **local_client,
         )
 
     def update_profile(self, profile: dict[str, Any]) -> None:
