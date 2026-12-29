@@ -3,7 +3,7 @@
 
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta name="vexcore-token" content="__VEXCORE_TOKEN__" />
   <title>VexCore — Copilote Autonome</title>
   <link rel="icon" href="/assets/vexcore-logo.jpg" type="image/jpeg" />
@@ -1503,7 +1503,7 @@
       text-wrap: pretty;
     }
 
-    @media (max-width: 860px) {
+    @media (max-width: 860px), (max-width: 1100px) and (max-height: 500px) and (pointer: coarse) {
       .mobile-only {
         display: inline-flex !important;
       }
@@ -1667,6 +1667,158 @@
         height: 44px;
       }
     }
+    /* Responsive app shell: the composer remains inside the visible viewport. */
+    :root {
+      --vex-viewport-height: 100vh;
+      --vex-viewport-top: 0px;
+      --vex-composer-height: 126px;
+    }
+    @supports (height: 100dvh) {
+      :root { --vex-viewport-height: 100dvh; }
+    }
+    body {
+      height: var(--vex-viewport-height);
+      max-width: 100%;
+    }
+    main {
+      height: 100%;
+      min-height: 0;
+      position: relative;
+    }
+    .workspace-body {
+      min-width: 0;
+      overflow-x: hidden;
+      overscroll-behavior-y: contain;
+    }
+    #chat, .composer-box, .composer-toolbar, .toolbar-left {
+      min-width: 0;
+    }
+    .toolbar-left {
+      flex: 1 1 auto;
+      overflow-x: auto;
+      flex-wrap: nowrap;
+      scrollbar-width: thin;
+      -webkit-overflow-scrolling: touch;
+    }
+    .toolbar-left > * { flex-shrink: 0; white-space: nowrap; }
+    .toolbar-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex: 0 0 auto;
+    }
+    .send-btn { flex: 0 0 auto; }
+    #imagePreview:empty { display: none; }
+    #chat > *, .msg .code-wrap, .msg .md-table-wrap { min-width: 0; }
+    .msg img { max-width: 100%; height: auto; }
+    #scrollBottomBtn {
+      position: absolute;
+      bottom: calc(var(--vex-composer-height) + 8px);
+    }
+    .drawer-backdrop { height: var(--vex-viewport-height); }
+    @media (max-width: 860px), (max-width: 1100px) and (max-height: 500px) and (pointer: coarse) {
+      body {
+        position: fixed;
+        top: var(--vex-viewport-top);
+        left: 0;
+        right: 0;
+      }
+      main { width: 100%; }
+      header {
+        padding-left: max(10px, env(safe-area-inset-left, 0px)) !important;
+        padding-right: max(10px, env(safe-area-inset-right, 0px)) !important;
+      }
+      .header-left .mobile-only { flex: 0 0 auto; }
+      .model-badge { min-width: 0; }
+      .workspace-body {
+        padding-left: max(10px, env(safe-area-inset-left, 0px)) !important;
+        padding-right: max(10px, env(safe-area-inset-right, 0px)) !important;
+      }
+      #welcomeView { flex-shrink: 0; }
+      #chat { gap: 10px; }
+      .msg {
+        padding: 11px 12px;
+        font-size: 0.94rem;
+      }
+      .msg.assistant { max-width: 100% !important; padding-bottom: 29px; }
+      .msg.user { padding-bottom: 27px; }
+      .msg-copy-btn { opacity: 1; }
+      details.tool-card, details.turn-activity, details.thought-card,
+      .action-box, .plan-card { max-width: 100%; }
+      .action-row { flex-wrap: wrap; }
+      .action-row > * { min-width: 0; max-width: 100%; }
+      .composer-wrap {
+        min-width: 0;
+        padding-left: max(8px, env(safe-area-inset-left, 0px)) !important;
+        padding-right: max(8px, env(safe-area-inset-right, 0px)) !important;
+      }
+      .composer-box { gap: 6px; }
+      #promptInput {
+        max-height: min(160px, calc(var(--vex-viewport-height) * 0.26));
+        min-height: 40px;
+        overflow-y: auto;
+      }
+      #imagePreview {
+        max-height: min(76px, calc(var(--vex-viewport-height) * 0.16));
+        overflow-y: auto;
+        overflow-wrap: anywhere;
+      }
+      #imagePreview > * { max-width: 100%; min-width: 0; }
+      .toolbar-left { gap: 6px; padding-bottom: 0; }
+      .toolbar-left > * { white-space: nowrap; }
+      .toolbar-actions { gap: 5px; }
+      .send-btn { width: 44px; height: 44px; }
+      #stopBtn { white-space: nowrap; padding-inline: 8px; }
+      .bottom-status-bar {
+        gap: 8px;
+        min-width: 0;
+        margin-top: 3px;
+      }
+      #statusText {
+        min-width: 0;
+        overflow-wrap: anywhere;
+        line-height: 1.25;
+      }
+      #usagePill { flex-shrink: 0; white-space: nowrap; }
+      #scrollBottomBtn { right: 14px; width: 44px; height: 44px; }
+      aside, .drawer-backdrop, .modal-backdrop {
+        top: var(--vex-viewport-top);
+        bottom: auto;
+        height: var(--vex-viewport-height);
+      }
+      aside {
+        padding-bottom: max(16px, env(safe-area-inset-bottom, 0px));
+      }
+      .modal {
+        max-height: calc(var(--vex-viewport-height) * 0.92) !important;
+        overflow-wrap: anywhere;
+      }
+      .side-drawer, .settings-shell {
+        height: var(--vex-viewport-height) !important;
+        max-height: var(--vex-viewport-height) !important;
+      }
+      .settings-pane { min-height: 0; }
+      .settings-nav {
+        flex-wrap: nowrap !important;
+        overflow-x: auto;
+      }
+      .modal-actions { flex-wrap: wrap; }
+    }
+    @media (max-width: 420px) {
+      .inline-model-select { max-width: 124px; }
+      .pill-btn { padding-inline: 8px; }
+    }
+    @media (max-width: 860px), (max-width: 1100px) and (max-height: 500px) and (pointer: coarse) {
+      .vex-short-viewport header { min-height: 44px; height: 44px; }
+      .vex-short-viewport .composer-wrap { padding-top: 4px !important; padding-bottom: max(4px, env(safe-area-inset-bottom, 0px)) !important; }
+      .vex-short-viewport .composer-box { padding-block: 5px; gap: 3px; }
+      .vex-short-viewport #promptInput { min-height: 34px; }
+      .vex-short-viewport #welcomeView { padding-block: 8px !important; }
+    }
+    @media (pointer: coarse) {
+      .session-actions { display: flex; }
+      .btn-approve, .btn-deny, .choice-btn { min-height: 44px; }
+    }
   </style>
 </head>
 
@@ -1800,10 +1952,10 @@
             <button class="pill-btn" onclick="openCyberModal()" title="Scope (RoE), Findings & Journal d'audit">🛡 Cyber</button>
             <button class="pill-btn" onclick="openHistory()" title="Voir les versions sauvegardées">🕒 Versions</button>
           </div>
-          <div style="display:flex; gap:8px; align-items:center;">
+          <div class="toolbar-actions">
             <button id="stopBtn" class="pill-btn" style="display:none; border-color:var(--red); color:var(--red);"
               onclick="cancelRun()" title="Arrêter la tâche en cours">⏹ Stop</button>
-            <button class="send-btn" onclick="sendMessage()" title="Envoyer (Entrée)">
+            <button type="button" class="send-btn" onclick="sendMessage()" title="Envoyer (Entrée)" aria-label="Envoyer le message">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                 <path d="m22 2-7 20-4-9-9-4Z" />
                 <path d="M22 2 11 13" />
@@ -1818,9 +1970,8 @@
         <span class="desktop-only">Entrée pour envoyer · Maj+Entrée pour nouvelle ligne</span>
       </div>
     </div>
+    <button id="scrollBottomBtn" title="Revenir en bas" aria-label="Revenir en bas" onclick="scrollBottom(true)">↓</button>
   </main>
-
-  <button id="scrollBottomBtn" title="Revenir en bas" onclick="scrollBottom(true)">↓</button>
 
   <!-- Cyber / Scope / Findings / Audit Modal -->
   <div class="modal-backdrop" id="cyberModal" onclick="if(event.target===this) closeCyberModal()">
@@ -2070,6 +2221,47 @@
     let isReady = false;
     let activeSessionId = null;
     let autoFollowScroll = true;
+
+    // Android Chrome and iOS Safari may shrink only the visual viewport when
+    // showing the software keyboard. Keep the app shell above it, without
+    // disabling the user's ability to zoom.
+    const mobileLayout = window.matchMedia("(max-width: 860px), (max-width: 1100px) and (max-height: 500px) and (pointer: coarse)");
+    const rootStyle = document.documentElement.style;
+    const viewport = window.visualViewport;
+    const composerWrap = document.querySelector(".composer-wrap");
+    let viewportFrame = 0;
+    function syncVisibleViewport() {
+      if (viewportFrame) return;
+      viewportFrame = requestAnimationFrame(() => {
+        viewportFrame = 0;
+        const unzoomed = viewport && Math.abs(viewport.scale - 1) < 0.01;
+        document.documentElement.classList.toggle("vex-short-viewport",
+          mobileLayout.matches && (unzoomed ? viewport.height : window.innerHeight) <= 420);
+        if (mobileLayout.matches && unzoomed) {
+          rootStyle.setProperty("--vex-viewport-height", Math.round(viewport.height) + "px");
+          rootStyle.setProperty("--vex-viewport-top", Math.max(0, Math.round(viewport.offsetTop)) + "px");
+        } else {
+          rootStyle.removeProperty("--vex-viewport-height");
+          rootStyle.removeProperty("--vex-viewport-top");
+        }
+        if (autoFollowScroll) scrollBottom();
+      });
+    }
+    window.addEventListener("resize", syncVisibleViewport);
+    viewport?.addEventListener("resize", syncVisibleViewport);
+    viewport?.addEventListener("scroll", syncVisibleViewport);
+    mobileLayout.addEventListener?.("change", () => {
+      if (!mobileLayout.matches) closeMobileDrawer();
+      syncVisibleViewport();
+    });
+    function syncComposerHeight() {
+      rootStyle.setProperty("--vex-composer-height", Math.ceil(composerWrap.getBoundingClientRect().height) + "px");
+    }
+    if (window.ResizeObserver) {
+      new ResizeObserver(syncComposerHeight).observe(composerWrap);
+    }
+    syncComposerHeight();
+    syncVisibleViewport();
 
     function updateSendButtonState() {
       const sendBtn = document.querySelector(".send-btn");
@@ -2927,7 +3119,7 @@
       promptInput.style.height = Math.min(promptInput.scrollHeight, 160) + "px";
     });
     promptInput.onkeydown = (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
         sendMessage();
       }
@@ -3024,6 +3216,7 @@
       ws.send(JSON.stringify({ type: "chat", text: fullPrompt, images: attachedImages }));
       promptInput.value = "";
       promptInput.style.height = "auto";
+      if (mobileLayout.matches && window.matchMedia("(pointer: coarse)").matches) promptInput.blur();
       attachedImages = [];
       attachedFiles = [];
       imagePreview.innerHTML = "";
