@@ -23,7 +23,7 @@ from fastapi import FastAPI, File, Request, UploadFile, WebSocket, WebSocketDisc
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from core.config import ConfigManager, MCP_CONFIG_PATH, ROOT_DIR
+from core.config import ConfigManager, MCP_CONFIG_PATH, ROOT_DIR, resolve_profile_dict
 from core.engine import AgentEngine
 from core.prompts import discover_skills
 from core.sessions import SessionManager
@@ -93,6 +93,11 @@ def _validate_model_fetch_url(base_url: str) -> str | None:
 def _is_allowed_ws_origin(ws: WebSocket) -> bool:
     origin = ws.headers.get("origin")
     if not origin:
+        return True
+    # Option explicite pour une prévisualisation privée derrière le proxy Colab.
+    # Une seule origine exacte, sans wildcard ; le jeton WebSocket reste obligatoire.
+    extra_origin = os.environ.get("VEXCORE_WEB_ALLOWED_ORIGIN", "").strip().rstrip("/")
+    if extra_origin and origin.rstrip("/") == extra_origin:
         return True
     parsed_origin = urlparse(origin)
     origin_host = (parsed_origin.hostname or "").lower()
@@ -231,7 +236,7 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
         api_key = str(payload.get("api_key", "")).strip()
         profile_name = str(payload.get("profile_name", "")).strip()
         if not api_key and profile_name:
-            api_key = str(config.data.get("profiles", {}).get(profile_name, {}).get("api_key", "")).strip()
+            api_key = str(resolve_profile_dict(config.data.get("profiles", {}).get(profile_name, {})).get("api_key", "")).strip()
         if not base_url:
             return JSONResponse({"error": "Base URL requise."}, status_code=400)
         ssrf_err = _validate_model_fetch_url(base_url)
@@ -262,6 +267,7 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
         profiles = config.data.get("profiles", {})
 
         async def _probe(name: str, prof: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+            prof = resolve_profile_dict(prof)
             base_url = str(prof.get("base_url") or "").strip().rstrip("/")
             api_key = str(prof.get("api_key") or "").strip()
             model = str(prof.get("model") or "").strip()
@@ -270,6 +276,8 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
                 or not model
                 or "VOTRE-TUNNEL" in base_url
                 or "VOTRE_CLE" in api_key
+                or "${" in api_key
+                or "${" in base_url
                 or base_url == "https://"
             ):
                 return name, {"ok": False, "reason": "Non configuré"}
