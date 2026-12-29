@@ -61,18 +61,24 @@ class LLMClient:
         self.client = self._build_client(profile)
 
     @staticmethod
+    def _prefill_timeout(profile: dict[str, Any]) -> float:
+        local = urlparse(str(profile.get('base_url') or '')).hostname in {'localhost', '127.0.0.1', '::1'}
+        return max(30.0, min(900.0, float(profile.get('request_timeout', 360.0 if local else 120.0))))
+
+    @staticmethod
     def _build_client(profile: dict[str, Any]) -> AsyncOpenAI:
         base_url = str(profile.get("base_url") or "").strip().rstrip("/")
         if "trycloudflare.com" in base_url and not base_url.endswith("/v1"):
             base_url = base_url + "/v1"
         # Les appels à un serveur d’inférence local ne doivent jamais passer par un proxy externe.
-        local_client = ({"http_client": DefaultAsyncHttpxClient(trust_env=False)}
+        prefill_timeout = LLMClient._prefill_timeout(profile)
+        local_client = ({"http_client": DefaultAsyncHttpxClient(trust_env=False, timeout=prefill_timeout)}
                         if urlparse(base_url).hostname in {"localhost", "127.0.0.1", "::1"} else {})
         return AsyncOpenAI(
             base_url=base_url or None,
             api_key=profile.get("api_key") or "none",
             max_retries=0,
-            timeout=120.0,
+            timeout=prefill_timeout,
             **local_client,
         )
 
@@ -106,14 +112,17 @@ class LLMClient:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
 
+        prefill_timeout = self._prefill_timeout(self.profile)
+        idle_timeout = float(self.profile.get("stream_idle_timeout", 90.0 if prefill_timeout > 120 else 45.0))
+
         async def _open_stream(req_kwargs: dict[str, Any]) -> Any:
             try:
                 return await asyncio.wait_for(
                     self.client.chat.completions.create(**req_kwargs),
-                    timeout=120.0,
+                    timeout=prefill_timeout,
                 )
             except asyncio.TimeoutError as exc:
-                raise TimeoutError("Délai dépassé (120s) lors de la connexion au modèle IA.") from exc
+                raise TimeoutError(f"Délai dépassé ({int(prefill_timeout)}s) lors de la connexion au modèle IA.") from exc
 
         try:
             stream = await _open_stream(kwargs)
@@ -146,13 +155,17 @@ class LLMClient:
         stream_iter = stream.__aiter__()
         first_chunk = True
         while True:
-            chunk_timeout = 120.0 if first_chunk else 45.0
+            chunk_timeout = prefill_timeout if first_chunk else idle_timeout
             try:
                 chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=chunk_timeout)
                 first_chunk = False
             except StopAsyncIteration:
                 break
             except asyncio.TimeoutError as exc:
+                try:
+                    await stream.close()
+                except Exception:
+                    pass
                 raise TimeoutError(
                     f"Délai dépassé ({int(chunk_timeout)}s) en attente de réponse du modèle IA."
                 ) from exc
