@@ -481,24 +481,39 @@ class AgentEngine:
         if not self._initialized:
             await self.initialize()
 
+        # Une requête de conversation simple n'a pas besoin des 35 schémas d'outils.
+        # Le mode normal conserve tous les outils et les règles d'approbation.
+        text = user_text.strip()
+        explicit_chat = text.lower().startswith("/chat ")
+        is_local_qwen = self.config.active_profile.get("model") == "vexcore-qwen3-coder-30b"
+        greeting = text.casefold().rstrip("!?. ") in {"bonjour", "salut", "hello", "bonsoir", "coucou", "hi"}
+        fast_chat = not images and (explicit_chat or (is_local_qwen and greeting))
+        if explicit_chat and fast_chat:
+            user_text = text[6:].strip()
         self.memory.add_user_message(user_text, images=images)
         await self.on_event("status", {"state": "connecting"})
 
         final_text = ""
         try:
             for _step in range(self.config.max_iterations):
-                await self.maybe_compact_memory()
-
-                system_prompt = build_system_prompt(
-                    workspace_dir=self.config.workspace_dir,
-                    extensions=self.registry.loaded_extensions,
-                    tools_catalog=self.registry.get_tools_catalog(),
-                    fallback_tool_instructions=bool(
-                        self.config.active_profile.get("fallback_tool_parsing", True)
-                    ),
-                    approval_mode=self.config.approval_mode,
-                )
-                tools_schema = self.registry.get_openai_schemas()
+                if fast_chat:
+                    system_prompt = ("Tu es VexCore, un assistant de programmation. Réponds clairement à la question "
+                                     "sans appeler d'outil ni prétendre avoir exécuté une action. "
+                                     "Si une action sur un fichier, le terminal ou le Web est nécessaire, "
+                                     "propose à l'utilisateur de passer au mode agent normal (sans /chat).")
+                    tools_schema = []
+                else:
+                    await self.maybe_compact_memory()
+                    system_prompt = build_system_prompt(
+                        workspace_dir=self.config.workspace_dir,
+                        extensions=self.registry.loaded_extensions,
+                        tools_catalog=self.registry.get_tools_catalog(),
+                        fallback_tool_instructions=bool(
+                            self.config.active_profile.get("fallback_tool_parsing", True)
+                        ),
+                        approval_mode=self.config.approval_mode,
+                    )
+                    tools_schema = self.registry.get_openai_schemas()
 
                 stream_id = f"msg_{uuid.uuid4().hex[:8]}"
                 await self.on_event("stream_start", {"id": stream_id})
@@ -511,7 +526,7 @@ class AgentEngine:
 
                 response = None
                 last_exc: Exception | None = None
-                base_budget = self.config.active_context_chars
+                base_budget = min(self.config.active_context_chars, 3000) if fast_chat else self.config.active_context_chars
                 for attempt in range(4):
                     try:
                         # Shrink history budget progressively on retries
@@ -520,6 +535,8 @@ class AgentEngine:
                             if attempt == 0
                             else (max(9000, base_budget // 2) if attempt == 1 else 5000)
                         )
+                        if fast_chat:
+                            hist_budget = min(hist_budget, 3000)
                         call_payload = self.memory.build_payload(system_prompt, max_history_chars=hist_budget)
                         call_tools: list[dict[str, Any]] | None = tools_schema
                         if attempt == 3:
@@ -633,6 +650,13 @@ class AgentEngine:
                 )
                 if response.content:
                     final_text = response.content
+
+                if fast_chat and response.tool_calls:
+                    # Défense supplémentaire : un tour sans outils ne peut jamais les exécuter.
+                    final_text = response.content or "Mode chat rapide : aucun outil exécuté. Renvoie ta demande sans /chat pour utiliser les outils."
+                    self.memory.add_assistant_message(final_text)
+                    await self.on_event("assistant_text", {"text": final_text, "is_final": True})
+                    return final_text
 
                 if not response.tool_calls:
                     # Guard against reasoning models (like Qwen3) stopping silently with empty content + no tool call
