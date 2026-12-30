@@ -485,9 +485,13 @@ class AgentEngine:
         # Le mode normal conserve tous les outils et les règles d'approbation.
         text = user_text.strip()
         explicit_chat = text.lower().startswith("/chat ")
-        is_local_qwen = self.config.active_profile.get("model") == "vexcore-qwen3-coder-30b"
+        base_url = str(self.config.active_profile.get("base_url") or "").lower()
+        is_local_model = (
+            self.config.active_profile.get("model") == "vexcore-qwen3-coder-30b"
+            or any(h in base_url for h in ("localhost", "127.0.0.1", "::1", "trycloudflare.com"))
+        )
         greeting = text.casefold().rstrip("!?. ") in {"bonjour", "salut", "hello", "bonsoir", "coucou", "hi"}
-        fast_chat = not images and (explicit_chat or (is_local_qwen and greeting))
+        fast_chat = not images and (explicit_chat or (is_local_model and greeting))
         if explicit_chat and fast_chat:
             user_text = text[6:].strip()
         self.memory.add_user_message(user_text, images=images)

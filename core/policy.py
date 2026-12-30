@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import fnmatch
 import json
 import os
+import platform
 import re
 import time
 from dataclasses import dataclass
@@ -162,14 +164,34 @@ class PolicyManager:
                 "VEXCORE_TOOL_OUTPUT_PREVIEW": output[:1000],
             }
             try:
-                proc = await asyncio.create_subprocess_shell(
-                    cmd,
-                    cwd=str(workspace_dir),
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    env=env,
-                )
+                if platform.system() == "Windows":
+                    ps_script = "$ProgressPreference = 'SilentlyContinue'\n" + cmd
+                    encoded = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+                    proc = await asyncio.create_subprocess_exec(
+                        "powershell",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-OutputFormat",
+                        "Text",
+                        "-EncodedCommand",
+                        encoded,
+                        cwd=str(workspace_dir),
+                        stdin=asyncio.subprocess.DEVNULL,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        env=env,
+                    )
+                else:
+                    proc = await asyncio.create_subprocess_exec(
+                        "/bin/bash",
+                        "-lc",
+                        cmd,
+                        cwd=str(workspace_dir),
+                        stdin=asyncio.subprocess.DEVNULL,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        env=env,
+                    )
                 stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
                 out_txt = (stderr_b.decode("utf-8", errors="replace").strip() or stdout_b.decode("utf-8", errors="replace").strip())
                 if proc.returncode != 0:
