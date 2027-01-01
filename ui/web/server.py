@@ -836,6 +836,30 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
             }
         )
 
+    @app.get("/api/logs")
+    async def api_get_logs(limit: int = 200, level: str = "") -> JSONResponse:
+        from core.logger import LOG_FILE, diag_logger
+        capped = max(10, min(int(limit), 1000))
+        entries = diag_logger.read_recent(limit=capped, level=level.strip() or None)
+        return JSONResponse({
+            "path": str(LOG_FILE),
+            "exists": LOG_FILE.exists(),
+            "size_bytes": LOG_FILE.stat().st_size if LOG_FILE.exists() else 0,
+            "count": len(entries),
+            "entries": entries,
+        })
+
+    @app.get("/api/logs/download")
+    async def api_download_logs():
+        from core.logger import LOG_FILE
+        if not LOG_FILE.exists():
+            return JSONResponse({"error": "Aucun journal disponible pour le moment."}, status_code=404)
+        return FileResponse(
+            path=str(LOG_FILE),
+            filename="vexcore-diagnostics.jsonl",
+            media_type="application/x-ndjson",
+        )
+
     @app.post("/api/upload")
     async def api_upload_file(file: UploadFile = File(...)) -> JSONResponse:
         raw_name = Path(file.filename or "fichier").name
@@ -859,6 +883,10 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
         data_url = ""
         excerpt = ""
 
+        # Adapter la taille de l'extrait injecté dans le chat au budget de contexte du modèle actif
+        max_ctx_chars = config.active_context_chars
+        excerpt_cap = 2200 if max_ctx_chars < 16000 else (4000 if max_ctx_chars < 32000 else 6000)
+
         if is_image:
             mime = file.content_type or mimetypes.guess_type(str(dest))[0] or "image/png"
             data_url = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
@@ -876,7 +904,13 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
                     txt = (page.extract_text() or "").strip()
                     if txt:
                         parts.append(f"[Page {idx}/{len(reader.pages)}]\n{txt}")
-                excerpt = "\n\n".join(parts)[:6000]
+                full_pdf = "\n\n".join(parts)
+                excerpt = full_pdf[:excerpt_cap]
+                if len(full_pdf) > excerpt_cap:
+                    excerpt += (
+                        f"\n...[extrait tronqué ({len(full_pdf)} chars au total). "
+                        f"Lis la suite ciblée avec `read_file(path='{dest}', start_line=..., end_line=...)`]"
+                    )
             except Exception as exc:
                 excerpt = f"(Extraction PDF indisponible : {exc})"
         elif ext in {
@@ -885,7 +919,13 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
             ".sql", ".sh", ".ps1", ".env", ".ini", ".toml", ".c", ".cpp",
             ".h", ".go", ".rs", ".java", ".rb", ".conf",
         }:
-            excerpt = data.decode("utf-8", errors="replace")[:6000]
+            full_txt = data.decode("utf-8", errors="replace")
+            excerpt = full_txt[:excerpt_cap]
+            if len(full_txt) > excerpt_cap:
+                excerpt += (
+                    f"\n...[extrait tronqué ({len(full_txt)} chars au total). "
+                    f"Lis les sections nécessaires avec `read_file(path='{dest}', start_line=..., end_line=...)`]"
+                )
 
         return JSONResponse(
             {

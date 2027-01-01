@@ -49,10 +49,15 @@ def get_filesystem_tool_specs(
         except Exception as exc:
             return f"Erreur de lecture : {exc}"
         s = max(1, int(start_line))
-        e = min(len(lines), int(end_line)) if end_line else min(len(lines), s + 399)
+        e = min(len(lines), int(end_line)) if end_line else min(len(lines), s + 249)
         chunk = [f"{i}: {lines[i - 1]}" for i in range(s, e + 1)]
         header = f"Fichier: {target} (lignes {s}-{e} sur {len(lines)})"
-        return header + "\n" + "\n".join(chunk)
+        footer = (
+            f"\n...[suite disponible avec start_line={e + 1}]"
+            if e < len(lines)
+            else ""
+        )
+        return header + "\n" + "\n".join(chunk) + footer
 
     async def write_file(path: str, content: str) -> str:
         target = _resolve(path, workspace_dir)

@@ -187,9 +187,11 @@ class ToolRegistry:
             }
         )
 
-    def get_openai_schemas(self) -> list[dict[str, Any]]:
+    def get_openai_schemas(self, only: set[str] | None = None) -> list[dict[str, Any]]:
         schemas = []
         for tool in self._tools.values():
+            if only is not None and tool["name"] not in only:
+                continue
             schemas.append(
                 {
                     "type": "function",

@@ -12,6 +12,7 @@ from typing import Any, Awaitable, Callable
 from core.config import ConfigManager
 from core.findings import FindingsManager
 from core.llm import LLMClient, ToolCall
+from core.logger import diag_logger
 from core.mcp_manager import MCPManager
 from core.memory import ConversationMemory
 from core.policy import PolicyManager
@@ -94,6 +95,81 @@ class AgentEngine:
         )
         self._initialized = False
         self._mcp_bg_task: asyncio.Task[str] | None = None
+        self._last_plan_steps: list[dict[str, str]] = []
+        self._error_signatures: dict[str, int] = {}
+
+    def _select_tools_for_turn(self, user_text: str) -> set[str] | None:
+        """Selects a compact toolset on tight-context profiles (Colab/Groq/local) to save ~50% overhead."""
+        prof = self.config.active_profile
+        ctx_window = prof.get("context_window")
+        base_url = str(prof.get("base_url") or "").lower()
+        is_tight = (
+            (ctx_window is not None and int(ctx_window) < 32768)
+            or "groq.com" in base_url
+            or any(h in base_url for h in ("trycloudflare.com", "localhost", "127.0.0.1"))
+        )
+        if not is_tight:
+            return None  # Send full toolset on large-context cloud models
+
+        selected: set[str] = {
+            "run_command",
+            "read_file",
+            "write_file",
+            "edit_file",
+            "list_dir",
+            "find_files",
+            "grep_search",
+            "search_web",
+            "fetch_url",
+            "update_plan",
+            "ask_user",
+            "system_info",
+            "manage_task",
+        }
+        # Include any tool already referenced in recent messages so multi-step continuity never breaks
+        haystack = user_text.lower()
+        for m in self.memory.messages[-6:]:
+            haystack += " " + str(m.get("name") or "").lower()
+            c = m.get("content")
+            if isinstance(c, str):
+                haystack += " " + c[:500].lower()
+
+        if any(k in haystack for k in ("pentest", "audit", "vuln", "faille", "nmap", "nikto", "sqlmap", "xss", "csrf", "ssrf", "cyber", "scope", "finding", "secret", "dépendance", "dependance", "cve", "http_inspect", "ssl", "tls", "header")):
+            selected.update({"http_inspect", "scan_secrets", "scan_dependencies", "parse_security_output", "manage_scope", "manage_findings"})
+        if any(k in haystack for k in ("video", "vidéo", ".mp4", ".webm", ".mov", "frame", "ffmpeg")):
+            selected.add("inspect_video")
+        if any(k in haystack for k in ("skill", "compétence", "competence")):
+            selected.add("manage_skills")
+        if any(k in haystack for k in ("mcp", "github", "penpot", "godot", "figma")):
+            selected.update({"mcp_list", "mcp_get_schema", "mcp_call", "reload_mcp"})
+        if any(k in haystack for k in ("sous-agent", "subagent", "délèg", "deleg", "parallèle")):
+            selected.add("invoke_subagent")
+        if any(k in haystack for k in ("pty", "interactif", "ssh", "sudo", "msfconsole", "nc ")):
+            selected.add("pty_session")
+        if any(k in haystack for k in ("version", "rollback", "restaur", "supprim", "delete")):
+            selected.update({"list_versions", "restore_version", "delete_file"})
+        if any(k in haystack for k in ("multi_edit", "plusieurs blocs")):
+            selected.add("multi_edit")
+        if any(k in haystack for k in ("choix", "option", "ask_choices")):
+            selected.add("ask_choices")
+        return selected
+
+    @staticmethod
+    def _is_context_overflow_error(err_str: str) -> bool:
+        return any(
+            k in err_str
+            for k in (
+                "context_length_exceeded",
+                "maximum context length",
+                "exceed_context_size",
+                "exceeds the available context",
+                "too many tokens",
+                "request too large",
+                "prompt is too long",
+                "context window",
+                "n_ctx",
+            )
+        )
 
     def _record_usage(self, usage: dict[str, int] | None) -> None:
         if not usage:
@@ -265,6 +341,7 @@ class AgentEngine:
         return last_text or f"[Sous-agent {role}] Limite d'étapes atteinte."
 
     async def _emit_plan(self, steps: list[dict[str, str]]) -> None:
+        self._last_plan_steps = list(steps or [])
         await self.on_event("plan_update", {"steps": steps})
 
     async def _emit_focus(self, focus: str) -> None:
@@ -312,6 +389,8 @@ class AgentEngine:
 
     def reset_session(self) -> None:
         self.memory.clear()
+        self._last_plan_steps = []
+        self._error_signatures.clear()
         self.session_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
     async def _execute_single_tool(self, tc: ToolCall, risk: str) -> tuple[str, bool, int, bool]:
@@ -366,6 +445,39 @@ class AgentEngine:
         )
         if post.message:
             output = f"{output}\n\n[Hook] {post.message}"
+
+        # Error-loop detection: nudge the model if the exact same failing call repeats
+        if is_error:
+            try:
+                args_sig = json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)[:160]
+            except Exception:
+                args_sig = str(tc.arguments)[:160]
+            err_head = output[:120].strip()
+            sig = f"{tc.name}|{args_sig}|{err_head}"
+            repeat_cnt = self._error_signatures.get(sig, 0) + 1
+            self._error_signatures[sig] = repeat_cnt
+            if repeat_cnt >= 2:
+                diag_logger.log(
+                    "error_loop_detected",
+                    level="WARN",
+                    tool=tc.name,
+                    repeat_count=repeat_cnt,
+                    error_preview=err_head,
+                )
+                output += (
+                    f"\n\n[Alerte anti-boucle : cette même action `{tc.name}` a échoué {repeat_cnt} fois "
+                    "avec la même erreur. Ne répète plus exactement le même appel : change d'approche, "
+                    "corrige les paramètres/la commande, vérifie le contexte ou utilise un autre outil.]"
+                )
+        diag_logger.log(
+            "tool_exec",
+            level="WARN" if is_error else "INFO",
+            tool=tc.name,
+            elapsed_ms=elapsed_ms,
+            is_error=is_error,
+            output_chars=len(output),
+            error_preview=output[:220] if is_error else "",
+        )
         return output, is_error, elapsed_ms, False
 
     async def _run_tool_calls(self, tool_calls: list[ToolCall]) -> None:
@@ -495,9 +607,23 @@ class AgentEngine:
         if explicit_chat and fast_chat:
             user_text = text[6:].strip()
         self.memory.add_user_message(user_text, images=images)
+        self._last_plan_steps = []
+        self._error_signatures.clear()
         await self.on_event("status", {"state": "connecting"})
 
+        turn_t0 = time.perf_counter()
         final_text = ""
+        anti_stop_nudges = 0
+        has_run_tool_this_turn = False
+        diag_logger.log(
+            "turn_start",
+            profile=self.config.active_profile_name,
+            model=self.config.active_profile.get("model"),
+            context_window=self.config.active_profile.get("context_window"),
+            approval_mode=self.config.approval_mode,
+            prompt_chars=len(user_text),
+            images=len(images or []),
+        )
         try:
             for _step in range(self.config.max_iterations):
                 if fast_chat:
@@ -507,7 +633,9 @@ class AgentEngine:
                                      "propose à l'utilisateur de passer au mode agent normal (sans /chat).")
                     tools_schema = []
                 else:
-                    await self.maybe_compact_memory()
+                    compacted = await self.maybe_compact_memory()
+                    if compacted:
+                        diag_logger.log("context_compaction", profile=self.config.active_profile_name)
                     system_prompt = build_system_prompt(
                         workspace_dir=self.config.workspace_dir,
                         extensions=self.registry.loaded_extensions,
@@ -517,7 +645,18 @@ class AgentEngine:
                         ),
                         approval_mode=self.config.approval_mode,
                     )
-                    tools_schema = self.registry.get_openai_schemas()
+                    tool_subset = self._select_tools_for_turn(user_text)
+                    tools_schema = self.registry.get_openai_schemas(only=tool_subset)
+
+                if _step == 0:
+                    diag_logger.log(
+                        "turn_overhead",
+                        sys_prompt_chars=len(system_prompt),
+                        tools_count=len(tools_schema),
+                        schemas_chars=len(json.dumps(tools_schema, ensure_ascii=False)),
+                        history_budget_chars=self.config.active_context_chars,
+                        history_chars=self.memory.estimate_chars(),
+                    )
 
                 stream_id = f"msg_{uuid.uuid4().hex[:8]}"
                 await self.on_event("stream_start", {"id": stream_id})
@@ -530,18 +669,26 @@ class AgentEngine:
 
                 response = None
                 last_exc: Exception | None = None
+                emergency_shrink = False
                 base_budget = min(self.config.active_context_chars, 3000) if fast_chat else self.config.active_context_chars
                 for attempt in range(4):
                     try:
                         # Shrink history budget progressively on retries
-                        hist_budget = (
-                            base_budget
-                            if attempt == 0
-                            else (max(9000, base_budget // 2) if attempt == 1 else 5000)
-                        )
+                        if attempt == 0:
+                            hist_budget = base_budget
+                        elif attempt == 1:
+                            hist_budget = max(3500, base_budget // 2)
+                        elif attempt == 2:
+                            hist_budget = 2500
+                        else:
+                            hist_budget = 2000
                         if fast_chat:
                             hist_budget = min(hist_budget, 3000)
-                        call_payload = self.memory.build_payload(system_prompt, max_history_chars=hist_budget)
+                        call_payload = self.memory.build_payload(
+                            system_prompt,
+                            max_history_chars=hist_budget,
+                            emergency_shrink=emergency_shrink,
+                        )
                         call_tools: list[dict[str, Any]] | None = tools_schema
                         if attempt == 3:
                             # Final graceful fallback: ask for a direct Markdown answer without tools
@@ -566,6 +713,18 @@ class AgentEngine:
                     except Exception as exc:
                         last_exc = exc
                         err_str = str(exc).lower()
+                        diag_logger.log(
+                            "llm_retry",
+                            level="WARN",
+                            attempt=attempt,
+                            hist_budget=hist_budget,
+                            error=str(exc)[:300],
+                        )
+                        # 0. Handle context window overflow (Colab llama.cpp, vLLM, Groq, OpenRouter)
+                        if attempt < 3 and self._is_context_overflow_error(err_str):
+                            emergency_shrink = True
+                            await self.on_event("status", {"state": "Contexte saturé, compaction automatique..."})
+                            continue
                         # 1. Handle HTTP 429 / Rate limit with automatic backoff (skip long daily TPD quotas)
                         if attempt < 3 and (
                             "429" in err_str
@@ -632,6 +791,7 @@ class AgentEngine:
                 if response is None:
                     await self.on_event("stream_end", {"id": stream_id, "text": "", "reasoning": ""})
                     err_msg = f"Erreur de connexion au modèle ({self.config.active_profile_name}) : {last_exc}"
+                    diag_logger.log("turn_error", level="ERROR", profile=self.config.active_profile_name, error=err_msg)
                     await self.on_event("error", {"message": err_msg})
                     return err_msg
 
@@ -663,8 +823,9 @@ class AgentEngine:
                     return final_text
 
                 if not response.tool_calls:
-                    # Guard against reasoning models (like Qwen3) stopping silently with empty content + no tool call
+                    # Guard 1: reasoning models stopping silently with empty content + no tool call
                     if not response.content.strip() and response.reasoning and _step < self.config.max_iterations - 1:
+                        diag_logger.log("anti_stop_nudge", reason="empty_after_reasoning", step=_step)
                         self.memory.messages.append(
                             {
                                 "role": "user",
@@ -674,9 +835,44 @@ class AgentEngine:
                                 ),
                             }
                         )
-                        await self.on_event("status", {"state": "connecting"})
+                        await self.on_event("status", {"state": "thinking"})
+                        continue
+                    # Guard 2: unfinished plan steps still in pending/in_progress
+                    pending_steps = [
+                        st for st in self._last_plan_steps
+                        if st.get("status") in {"pending", "in_progress"}
+                    ]
+                    if pending_steps and anti_stop_nudges < 2 and _step < self.config.max_iterations - 1:
+                        anti_stop_nudges += 1
+                        nxt_title = pending_steps[0].get("title", "étape suivante")
+                        diag_logger.log(
+                            "anti_stop_nudge",
+                            reason="unfinished_plan",
+                            step=_step,
+                            pending_count=len(pending_steps),
+                            next_step=nxt_title,
+                        )
+                        self.memory.add_assistant_message(response.content)
+                        self.memory.messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    f"Continue directement le plan : il reste {len(pending_steps)} étape(s) "
+                                    f"non terminée(s) (prochaine : « {nxt_title} »). Exécute les outils nécessaires "
+                                    "et mets à jour le plan avec `update_plan` jusqu'à completion."
+                                ),
+                            }
+                        )
+                        await self.on_event("status", {"state": "analyzing"})
                         continue
                     self.memory.add_assistant_message(response.content)
+                    diag_logger.log(
+                        "turn_end",
+                        status="ok",
+                        steps=_step + 1,
+                        elapsed_ms=int((time.perf_counter() - turn_t0) * 1000),
+                        usage=response.usage,
+                    )
                     return final_text
 
                 self.memory.add_assistant_message(
@@ -685,13 +881,16 @@ class AgentEngine:
                 )
 
                 await self._run_tool_calls(response.tool_calls)
-                await self.on_event("status", {"state": "connecting"})
+                has_run_tool_this_turn = True
+                await self.on_event("status", {"state": "analyzing" if has_run_tool_this_turn else "connecting"})
 
             limit_msg = "Nombre maximal d'étapes atteint pour ce tour. Dis-moi si tu veux que je continue."
+            diag_logger.log("turn_end", level="WARN", status="max_iterations", steps=self.config.max_iterations)
             await self.on_event("assistant_text", {"text": limit_msg, "is_final": True})
             return limit_msg
         except Exception as exc:
             err_msg = f"Erreur interne pendant le traitement : {exc}"
+            diag_logger.log("turn_error", level="ERROR", error=err_msg)
             await self.on_event("error", {"message": err_msg})
             return err_msg
         finally:

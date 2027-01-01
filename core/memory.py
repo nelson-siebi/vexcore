@@ -107,8 +107,19 @@ class ConversationMemory:
             tail.pop(0)
         self.messages = [summary_msg, *tail]
 
-    def build_payload(self, system_prompt: str, max_history_chars: int = 48000) -> list[dict[str, Any]]:
-        """Builds an OpenAI message payload, compacting old-turn tool dumps so multi-turn chats stay under context limits."""
+    @staticmethod
+    def _compact_tool_text(raw: str, keep: int = 320) -> str:
+        if len(raw) <= keep + 80:
+            return raw
+        return raw[:keep].replace("\n", " ") + " ... [résultat précédent compacté]"
+
+    def build_payload(
+        self,
+        system_prompt: str,
+        max_history_chars: int = 36000,
+        emergency_shrink: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Builds an OpenAI message payload, compacting old AND intra-turn tool dumps to stay under context limits."""
         # Find index of the most recent user message (current turn starts here)
         last_user_idx = -1
         for i in range(len(self.messages) - 1, -1, -1):
@@ -116,22 +127,38 @@ class ConversationMemory:
                 last_user_idx = i
                 break
 
+        # Also protect the last 2 tool results in the current turn unless emergency_shrink is requested
+        recent_tool_indices: set[int] = set()
+        for i in range(len(self.messages) - 1, max(-1, last_user_idx - 1), -1):
+            if self.messages[i].get("role") == "tool":
+                recent_tool_indices.add(i)
+                if len(recent_tool_indices) >= (1 if emergency_shrink else 2):
+                    break
+
         compacted: list[dict[str, Any]] = []
         for idx, msg in enumerate(self.messages):
-            if idx < last_user_idx and msg.get("role") == "tool":
+            if msg.get("role") == "tool" and idx < last_user_idx:
                 raw = str(msg.get("content") or "")
-                if len(raw) > 400:
-                    compacted.append(
-                        {
-                            **msg,
-                            "content": raw[:320].replace("\n", " ") + " ... [résultat précédent compacté]",
-                        }
-                    )
-                    continue
-            compacted.append(msg)
+                compacted.append({**msg, "content": self._compact_tool_text(raw, keep=260)})
+                continue
+            compacted.append(dict(msg))
 
-        # Trim oldest messages if total history still exceeds max_history_chars (never drop current turn)
+        # 1. If still over budget, compact older tool results INSIDE the current turn too
         total = sum(self._msg_len(m) for m in compacted)
+        if total > max_history_chars or emergency_shrink:
+            for idx in range(max(0, last_user_idx), len(compacted)):
+                if total <= max_history_chars and not emergency_shrink:
+                    break
+                if idx in recent_tool_indices:
+                    continue
+                if compacted[idx].get("role") == "tool":
+                    raw = str(compacted[idx].get("content") or "")
+                    if len(raw) > 360:
+                        shrunk = self._compact_tool_text(raw, keep=260)
+                        total -= len(raw) - len(shrunk)
+                        compacted[idx]["content"] = shrunk
+
+        # 2. Trim oldest messages prior to current turn if still over budget
         cut = 0
         while total > max_history_chars and cut < max(0, last_user_idx):
             total -= self._msg_len(compacted[cut])
@@ -140,6 +167,25 @@ class ConversationMemory:
             compacted = compacted[cut:]
             while compacted and compacted[0].get("role") == "tool":
                 compacted.pop(0)
+
+        # 3. Last resort: if total is STILL over budget (e.g. a single giant file/tool result),
+        # safely truncate oversized text blocks in the current turn while keeping head + tail.
+        if total > max_history_chars:
+            for m in compacted:
+                if total <= max_history_chars:
+                    break
+                c = m.get("content")
+                if isinstance(c, str) and len(c) > 1800:
+                    target_len = max(1200, len(c) - (total - max_history_chars))
+                    head = int(target_len * 0.68)
+                    tail = target_len - head
+                    new_c = (
+                        c[:head]
+                        + "\n\n...[contenu tronqué automatiquement pour tenir dans la fenêtre de contexte]...\n\n"
+                        + c[-tail:]
+                    )
+                    total -= len(c) - len(new_c)
+                    m["content"] = new_c
 
         return [{"role": "system", "content": system_prompt}, *compacted]
 

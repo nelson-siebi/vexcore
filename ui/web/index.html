@@ -2709,14 +2709,37 @@
       } else if (type === "tools_updated") {
         renderTools(payload.tools);
       } else if (type === "status") {
-        const s = payload.state;
+        const s = String(payload.state || "");
         const labels = {
           idle: "Prêt",
           connecting: "Connexion au modèle...",
           thinking: "Réflexion en cours...",
+          analyzing: "Analyse des résultats...",
           waiting_approval: "En attente de ta validation..."
         };
-        const label = labels[s] || (s.startsWith("running:") ? null : s);
+        function friendlyToolLabel(raw) {
+          const name = raw.replace(/^running:/, "").trim();
+          const map = {
+            run_command: "Exécution d'une commande...",
+            read_file: "Lecture de fichier...",
+            write_file: "Création / écriture de fichier...",
+            edit_file: "Modification de fichier...",
+            multi_edit: "Modification multi-blocs...",
+            list_dir: "Exploration du dossier...",
+            find_files: "Recherche de fichiers...",
+            grep_search: "Recherche dans le code...",
+            search_web: "Recherche sur le Web...",
+            fetch_url: "Lecture d'une page Web...",
+            http_inspect: "Inspection HTTP...",
+            scan_secrets: "Scan de secrets...",
+            scan_dependencies: "Audit des dépendances...",
+            invoke_subagent: "Sous-agent en cours...",
+            pty_session: "Session terminal interactive...",
+            inspect_video: "Analyse vidéo..."
+          };
+          return map[name] || (name.includes("parallèle") ? `Exécution : ${name}...` : `Exécution : ${name}...`);
+        }
+        const label = labels[s] || (s.startsWith("running:") ? friendlyToolLabel(s) : s);
         if (label) {
           statusText.textContent = label;
         }
@@ -2751,6 +2774,11 @@
         const st = streams[payload.id];
         if (!st) return;
         st.text += payload.delta;
+        const trimmed = st.text.trimStart();
+        // Do not switch to "Rédaction de la réponse..." for whitespace or raw <tool_call>/<think> prefixes
+        if (!trimmed || trimmed.startsWith("<tool_call") || trimmed.startsWith("<think")) {
+          return;
+        }
         if (!st.msgEl) {
           const turn = activeTurn;
           if (turn) turn.labelEl.textContent = "Rédaction de la réponse...";

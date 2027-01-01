@@ -153,16 +153,19 @@ class ConfigManager:
 
     @property
     def active_context_chars(self) -> int:
-        """Returns adaptive history char budget based on the active profile's context_window."""
+        """Returns realistic history char budget after reserving room for system prompt, tool schemas, and output."""
         prof = self.active_profile
         ctx_tokens = prof.get("context_window")
         if ctx_tokens:
-            # Reserve ~35% for system prompt, tool schemas, and completion; ~4 chars/token
-            return max(12000, min(int(int(ctx_tokens) * 2.4), 240000))
+            tokens = max(2048, int(ctx_tokens))
+            # Mixed code/French averages ~3.2 chars/token; reserve 20% for completion/reasoning
+            # and ~5500 tokens for system prompt + compact toolset schemas.
+            usable_tokens = max(1200, int(tokens * 0.80) - 5500)
+            return max(4500, min(int(usable_tokens * 3.2), 200000))
         base_url = str(prof.get("base_url", "")).lower()
         if "groq.com" in base_url:
-            return 16000
-        return 48000
+            return 10000
+        return 36000
 
     def public_summary(self) -> dict[str, Any]:
         """Returns config safe for UI display (never exposes raw API keys)."""
