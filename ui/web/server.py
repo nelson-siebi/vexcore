@@ -615,22 +615,50 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
     def _allowed_file_roots() -> list[Path]:
         return [
             config.workspace_dir.resolve(),
+            ROOT_DIR.resolve(),
             (ROOT_DIR / ".vexcore" / "artifacts").resolve(),
             (ROOT_DIR / ".vexcore" / "uploads").resolve(),
+            (ROOT_DIR / ".vexcore" / "scratch").resolve(),
         ]
 
     def _resolve_readable_file(path: str) -> Path | None:
-        raw = Path(path)
+        from urllib.parse import unquote
+
+        cleaned = unquote(str(path or "").strip().strip("`'\""))
+        if not cleaned:
+            return None
+        if cleaned.lower().startswith("file:///"):
+            cleaned = cleaned[8:] if platform.system() == "Windows" else cleaned[7:]
+        elif cleaned.lower().startswith("file://"):
+            cleaned = cleaned[7:]
+
+        raw = Path(cleaned)
         allowed_roots = _allowed_file_roots()
-        candidates = (
-            [raw.resolve()]
-            if raw.is_absolute()
-            else [
-                (config.workspace_dir / raw).resolve(),
-                (ROOT_DIR / ".vexcore" / "artifacts" / raw.name).resolve(),
-                (ROOT_DIR / ".vexcore" / "uploads" / raw.name).resolve(),
-            ]
-        )
+        base_name = raw.name or Path(cleaned.replace("\\", "/")).name
+
+        candidates: list[Path] = []
+        if raw.is_absolute():
+            candidates.append(raw.resolve())
+        else:
+            candidates.extend(
+                [
+                    (config.workspace_dir / raw).resolve(),
+                    (ROOT_DIR / raw).resolve(),
+                    (ROOT_DIR / ".vexcore" / "artifacts" / raw).resolve(),
+                    (ROOT_DIR / ".vexcore" / "uploads" / raw).resolve(),
+                    (ROOT_DIR / ".vexcore" / "scratch" / raw).resolve(),
+                ]
+            )
+        if base_name:
+            candidates.extend(
+                [
+                    (config.workspace_dir / base_name).resolve(),
+                    (ROOT_DIR / ".vexcore" / "artifacts" / base_name).resolve(),
+                    (ROOT_DIR / ".vexcore" / "scratch" / base_name).resolve(),
+                    (ROOT_DIR / ".vexcore" / "uploads" / base_name).resolve(),
+                ]
+            )
+
         for c in candidates:
             if not c.exists() or not c.is_file():
                 continue
@@ -638,6 +666,35 @@ def create_app(config: ConfigManager, auth_token: str | None = None) -> FastAPI:
                 continue
             if any(c.is_relative_to(root) for root in allowed_roots):
                 return c
+
+        # Fallback: search by filename (case-insensitive) inside allowed dirs (max depth 3), picking newest
+        if base_name:
+            target_low = base_name.lower()
+            skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache"}
+            search_roots = [
+                (ROOT_DIR / ".vexcore" / "artifacts").resolve(),
+                (ROOT_DIR / ".vexcore" / "scratch").resolve(),
+                (ROOT_DIR / ".vexcore" / "uploads").resolve(),
+                config.workspace_dir.resolve(),
+            ]
+            matches: list[Path] = []
+            for sroot in search_roots:
+                if not sroot.exists():
+                    continue
+                for cur_root, dirnames, filenames in os.walk(sroot):
+                    rel_depth = len(Path(cur_root).relative_to(sroot).parts)
+                    if rel_depth >= 3:
+                        dirnames[:] = []
+                    else:
+                        dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+                    for fn in filenames:
+                        if fn.lower() == target_low:
+                            cand = (Path(cur_root) / fn).resolve()
+                            if not _is_sensitive_path(cand) and cand.is_file():
+                                matches.append(cand)
+            if matches:
+                matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+                return matches[0]
         return None
 
     @app.get("/api/file")

@@ -2098,6 +2098,7 @@
           <button onclick="closeToolsMenu(); openCyberModal()">Cybersécurité</button>
           <button onclick="closeToolsMenu(); openHistory()">Versions</button>
           <button onclick="closeToolsMenu(); openSettings()">Paramètres &amp; MCP</button>
+          <button onclick="closeToolsMenu(); openLogsModal()">Journaux diagnostiques</button>
           <button onclick="closeToolsMenu(); exportChatMarkdown()">Exporter en Markdown</button>
         </div>
       </div>
@@ -2179,6 +2180,25 @@
       </div>
       <div id="historyList" style="display:flex; flex-direction:column; gap:10px; overflow-y:auto; max-height:64vh;">
       </div>
+    </div>
+  </div>
+
+  <!-- Diagnostic Logs Modal (works on localhost, Colab, Kaggle, remote servers) -->
+  <div class="modal-backdrop" id="logsModal" onclick="if(event.target===this) closeLogsModal()">
+    <div class="modal" style="max-width:760px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding-bottom:10px; border-bottom:1px solid var(--border);">
+        <div>
+          <h3 style="font-size:1rem; margin:0;">Journaux diagnostiques</h3>
+          <small id="logsMeta" style="color:var(--text-muted); font-size:0.76rem;">Chargement...</small>
+        </div>
+        <div style="display:flex; gap:6px; flex-shrink:0; flex-wrap:wrap;">
+          <button class="pill-btn" id="logsFilterBtn" onclick="toggleLogsFilter()">Erreurs seules : Non</button>
+          <button class="pill-btn" onclick="loadLogs()">Actualiser</button>
+          <a class="pill-btn" id="logsDownloadBtn" href="#" download="vexcore-diagnostics.jsonl" style="text-decoration:none;">⬇ Télécharger</a>
+          <button class="pill-btn" aria-label="Fermer" onclick="closeLogsModal()">✕</button>
+        </div>
+      </div>
+      <div id="logsBody" style="margin-top:10px; max-height:60vh; overflow:auto; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:0.75rem; line-height:1.5; background:var(--bg-canvas); border:1px solid var(--border); border-radius:8px; padding:10px;"></div>
     </div>
   </div>
 
@@ -3229,8 +3249,56 @@
 
     let lastPreviewContent = "";
 
+    let logsErrorsOnly = false;
+    function openLogsModal() {
+      const dl = document.getElementById("logsDownloadBtn");
+      if (dl) dl.href = `/api/logs/download?token=${encodeURIComponent(VEXCORE_TOKEN)}`;
+      document.getElementById("logsModal").classList.add("open");
+      loadLogs();
+    }
+    function closeLogsModal() { document.getElementById("logsModal").classList.remove("open"); }
+    function toggleLogsFilter() {
+      logsErrorsOnly = !logsErrorsOnly;
+      const btn = document.getElementById("logsFilterBtn");
+      if (btn) btn.textContent = `Erreurs seules : ${logsErrorsOnly ? "Oui" : "Non"}`;
+      loadLogs();
+    }
+    async function loadLogs() {
+      const body = document.getElementById("logsBody");
+      const meta = document.getElementById("logsMeta");
+      if (body) body.textContent = "Chargement des journaux...";
+      try {
+        const lvl = logsErrorsOnly ? "&level=ERROR" : "";
+        const res = await fetch(`/api/logs?limit=150${lvl}`, {
+          headers: { "X-VexCore-Token": VEXCORE_TOKEN }
+        });
+        const data = await res.json();
+        if (meta) {
+          const kb = Math.round((data.size_bytes || 0) / 1024);
+          meta.textContent = data.exists ? `${data.count} entrée(s) récente(s) · ${kb} Ko · ${data.path}` : "Aucun journal enregistré pour le moment.";
+        }
+        const entries = data.entries || [];
+        if (!entries.length) {
+          body.innerHTML = `<span style="color:var(--text-muted);">Aucune entrée correspondante.</span>`;
+          return;
+        }
+        body.innerHTML = entries.map(e => {
+          const lv = String(e.level || "INFO").toUpperCase();
+          const col = lv === "ERROR" ? "#ef4444" : lv === "WARN" ? "#f59e0b" : "#10b981";
+          const rest = Object.entries(e).filter(([k]) => !["ts", "level", "event"].includes(k))
+            .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join(" ");
+          return `<div style="padding:3px 0; border-bottom:1px solid var(--border);"><span style="color:var(--text-muted);">${escapeHtml(e.ts || "")}</span> <strong style="color:${col};">[${escapeHtml(lv)}]</strong> <strong>${escapeHtml(e.event || "")}</strong> <span style="color:var(--text-secondary);">${escapeHtml(rest)}</span></div>`;
+        }).join("");
+        body.scrollTop = body.scrollHeight;
+      } catch (err) {
+        if (body) body.textContent = `Erreur de chargement : ${err.message}`;
+      }
+    }
+
     async function openFilePreview(path) {
-      const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`);
+      const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`, {
+        headers: { "X-VexCore-Token": VEXCORE_TOKEN }
+      });
       const data = await res.json();
       if (data.error) return alert(data.error);
 
